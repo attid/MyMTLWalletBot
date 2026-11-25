@@ -601,10 +601,11 @@ async def cq_trade_choose_token_sell(
                 )
                 kb_tmp = []
                 for token in asset_list:
-                    if (
-                        my_float(token.balance) <= 0.0
-                        or token.asset_code == asset.asset_code
-                    ):
+                    # The keyboard lists what we buy, so a zero balance (or a
+                    # trustline we never funded) is not disqualifying: an offer
+                    # only needs the trustline. It is the selling side that has
+                    # to be held, and that filter lives in cmd_sale_new_order.
+                    if token.asset_code == asset.asset_code:
                         continue
                     kb_tmp.append(
                         [

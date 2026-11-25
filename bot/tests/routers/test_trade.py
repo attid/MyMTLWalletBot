@@ -160,6 +160,59 @@ async def test_cq_trade_choose_token_sell(
 
 
 @pytest.mark.asyncio
+async def test_cq_trade_choose_token_sell_lists_zero_balance_buy_asset(
+    mock_telegram, router_app_context, setup_trade_mocks
+):
+    """Buy side needs a trustline only: a zero balance must not hide it.
+
+    Regression for the MTLANDY -> EURMTL report: the issuer sells a self-issued
+    asset (``unlimited``) and holds EURMTL at 0, so the second step used to be
+    empty and the order could not be created at all.
+    """
+    dp = router_app_context.dispatcher
+    dp.callback_query.middleware(RouterTestMiddleware(router_app_context))
+    dp.include_router(trade_router)
+
+    user_id = 123
+    issuer = "GD5JE7SLQL5FZIQMBJADLQ7S5RRV2T7OCJOVSQD43A6RNADLNMTLANDY"
+    balances = [
+        Balance(
+            asset_code="MTLANDY",
+            balance="unlimited",
+            asset_issuer=issuer,
+            asset_type="credit_alphanum12",
+        ),
+        Balance(
+            asset_code="EURMTL",
+            balance="0.0000000",
+            asset_issuer=VALID_ISSUER,
+            asset_type="credit_alphanum12",
+        ),
+        Balance(
+            asset_code="XLM",
+            balance="18.6614923",
+            asset_issuer=None,
+            asset_type="native",
+        ),
+    ]
+    storage_key = StorageKey(
+        bot_id=router_app_context.bot.id, chat_id=user_id, user_id=user_id
+    )
+    await dp.storage.set_data(storage_key, {"assets": jsonpickle.encode(balances)})
+
+    await dp.feed_update(
+        router_app_context.bot,
+        create_callback_update(user_id, SaleAssetCallbackData(answer="MTLANDY").pack()),
+    )
+
+    req = get_latest_msg(mock_telegram)
+    markup = req["data"]["reply_markup"]
+    assert "EURMTL" in markup
+    assert "XLM" in markup
+    assert "MTLANDY" not in markup
+
+
+@pytest.mark.asyncio
 async def test_cmd_trade_creation_flow(
     mock_telegram, router_app_context, setup_trade_mocks
 ):
