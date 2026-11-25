@@ -7,6 +7,7 @@ from routers.trade import (
     router as trade_router,
     StateSaleToken,
     SaleAssetCallbackData,
+    BuyAssetCallbackData,
     EditOrderCallbackData,
 )
 from middleware.notification_activity import NotificationActivityMiddleware
@@ -207,9 +208,25 @@ async def test_cq_trade_choose_token_sell_lists_zero_balance_buy_asset(
 
     req = get_latest_msg(mock_telegram)
     markup = req["data"]["reply_markup"]
-    assert "EURMTL" in markup
-    assert "XLM" in markup
+    assert "EURMTL (0)" in markup
+    assert "XLM (18.6614923)" in markup
     assert "MTLANDY" not in markup
+
+    # Step 3 has to accept an asset the wallet cannot spend: the offer only
+    # needs the trustline, so the FSM must carry the buy asset as is.
+    await dp.feed_update(
+        router_app_context.bot,
+        create_callback_update(
+            user_id,
+            BuyAssetCallbackData(answer="EURMTL").pack(),
+            update_id=2,
+        ),
+    )
+
+    assert await dp.storage.get_state(storage_key) == StateSaleToken.selling_sum
+    state_data = await dp.storage.get_data(storage_key)
+    assert state_data["receive_asset_code"] == "EURMTL"
+    assert state_data["receive_asset_issuer"] == VALID_ISSUER
 
 
 @pytest.mark.asyncio

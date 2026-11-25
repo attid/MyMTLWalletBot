@@ -605,7 +605,7 @@ async def cq_trade_choose_token_sell(
                     # trustline we never funded) is not disqualifying: an offer
                     # only needs the trustline. It is the selling side that has
                     # to be held, and that filter lives in cmd_sale_new_order.
-                    if token.asset_code == asset.asset_code:
+                    if not token.asset_code or token.asset_code == asset.asset_code:
                         continue
                     kb_tmp.append(
                         [
