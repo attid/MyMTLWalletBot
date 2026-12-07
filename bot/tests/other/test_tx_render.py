@@ -36,17 +36,16 @@ def test_garbage_xdr_returns_empty():
     assert render_classic_ops("not-an-xdr") == []
 
 
-def test_unsupported_operation_is_skipped():
-    # BumpSequence op is not rendered; result must be empty list, not crash.
-    from stellar_sdk import Account, Network, TransactionBuilder
-
+def test_unsupported_operation_gets_unknown_fallback():
+    # BumpSequence has no dedicated renderer; it must surface as an explicit
+    # "unknown" line instead of silently disappearing from the preview.
     acct = Account("GCXRRPWG7ARDC4IE5DE6UMRY4UN5GUG5THQI3FUR3HXVFALORCCXCRWD", 1)
     te = (
         TransactionBuilder(acct, Network.PUBLIC_NETWORK_PASSPHRASE, base_fee=10000)
         .append_bump_sequence_op(bump_to=100)
         .build()
     )
-    assert render_classic_ops(te.to_xdr()) == []
+    assert render_classic_ops(te.to_xdr()) == ["Неизвестная операция: BumpSequence"]
 
 
 SOURCE = "GCXRRPWG7ARDC4IE5DE6UMRY4UN5GUG5THQI3FUR3HXVFALORCCXCRWD"
@@ -106,3 +105,60 @@ def test_create_claimable_balance_renders_asset_and_claimant_count():
     )
     lines = render_classic_ops(builder.build().to_xdr())
     assert lines == ["CreateClaimableBalance: 3 MTL (1 получателей)"]
+
+
+POOL_ID = "6b04730fbbfc020a81b01a3f6a7d5e8d37a09c8d1a4d3b7d1f6a2c0e9b8d7a6f"
+
+
+def test_liquidity_pool_withdraw_renders_pool_and_min_amounts():
+    builder = _builder()
+    builder.append_liquidity_pool_withdraw_op(
+        liquidity_pool_id=POOL_ID,
+        amount="10.5",
+        min_amount_a="20000",
+        min_amount_b="5000",
+    )
+    lines = render_classic_ops(builder.build().to_xdr())
+    assert lines == [
+        "LiquidityPoolWithdraw: пул 6b04..7a6f, min 20000 / 5000 (за 10.5 LP)"
+    ]
+
+
+def test_liquidity_pool_deposit_renders_pool_max_amounts_and_price_bounds():
+    builder = _builder()
+    builder.append_liquidity_pool_deposit_op(
+        liquidity_pool_id=POOL_ID,
+        max_amount_a="100",
+        max_amount_b="250",
+        min_price="0.25",
+        max_price="0.5",
+    )
+    lines = render_classic_ops(builder.build().to_xdr())
+    assert lines == [
+        "LiquidityPoolDeposit: пул 6b04..7a6f, max 100 / 250 (цена 1/4–1/2)"
+    ]
+
+
+def test_pool_withdraw_is_not_dropped_next_to_path_payment():
+    # Regression for the eurmtl.me sign_tools preview: a "withdraw from pool
+    # and swap" tx used to show only the path payment line.
+    builder = _builder()
+    builder.append_liquidity_pool_withdraw_op(
+        liquidity_pool_id=POOL_ID,
+        amount="10.5",
+        min_amount_a="20000",
+        min_amount_b="5000",
+    )
+    builder.append_path_payment_strict_receive_op(
+        destination=DESTINATION,
+        send_asset=Asset.native(),
+        send_max="44094.8824804",
+        dest_asset=MTL,
+        dest_amount="5000",
+        path=[],
+    )
+    lines = render_classic_ops(builder.build().to_xdr())
+    assert lines == [
+        "LiquidityPoolWithdraw: пул 6b04..7a6f, min 20000 / 5000 (за 10.5 LP)",
+        "PathPaymentStrictReceive: max 44094.8824804 XLM → 5000 MTL → GDLT..AYXI",
+    ]

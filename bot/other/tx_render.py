@@ -17,6 +17,8 @@ from stellar_sdk.operation.account_merge import AccountMerge
 from stellar_sdk.operation.change_trust import ChangeTrust
 from stellar_sdk.operation.create_account import CreateAccount
 from stellar_sdk.operation.create_claimable_balance import CreateClaimableBalance
+from stellar_sdk.operation.liquidity_pool_deposit import LiquidityPoolDeposit
+from stellar_sdk.operation.liquidity_pool_withdraw import LiquidityPoolWithdraw
 from stellar_sdk.operation.manage_data import ManageData
 from stellar_sdk.operation.payment import Payment
 from stellar_sdk.operation.path_payment_strict_receive import (
@@ -118,14 +120,30 @@ def _render_op(op) -> Optional[str]:
         )
     if isinstance(op, AccountMerge):
         return f"AccountMerge → {_account_str(op.destination)}"
-    return None
+    # Pool ops carry only the pool id hash (no asset codes): show the short id
+    # and the amounts; min/max A and B are the pool's two reserve assets.
+    if isinstance(op, LiquidityPoolWithdraw):
+        return (
+            f"LiquidityPoolWithdraw: пул {_short_key(op.liquidity_pool_id)},"
+            f" min {op.min_amount_a} / {op.min_amount_b} (за {op.amount} LP)"
+        )
+    if isinstance(op, LiquidityPoolDeposit):
+        return (
+            f"LiquidityPoolDeposit: пул {_short_key(op.liquidity_pool_id)},"
+            f" max {op.max_amount_a} / {op.max_amount_b}"
+            f" (цена {op.min_price.n}/{op.min_price.d}–{op.max_price.n}/{op.max_price.d})"
+        )
+    # Never drop an operation silently: a signer must see that the tx
+    # contains something the preview cannot describe.
+    return f"Неизвестная операция: {escape(type(op).__name__)}"
 
 
 def render_classic_ops(xdr: str) -> list[str]:
     """Render a human-readable summary of classic Stellar operations.
 
-    Returns an empty list when the XDR cannot be parsed or contains no
-    supported operation types.
+    Returns an empty list only when the XDR cannot be parsed. Operation
+    types without a dedicated renderer are emitted as
+    "Неизвестная операция: <тип>" instead of being dropped.
     """
     try:
         envelope = TransactionEnvelope.from_xdr(
