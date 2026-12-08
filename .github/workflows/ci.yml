@@ -145,6 +145,8 @@ jobs:
 
 
       - name: Notify Telegram
+        # Notification only: a Telegram/TLS hiccup must not fail the publish job.
+        continue-on-error: true
         run: |
           SHORT_SHA=${GITHUB_SHA::7}
           curl -s -X POST "https://api.telegram.org/bot${{ secrets.TELEGRAM_TOKEN }}/sendMessage" \
