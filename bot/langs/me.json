@@ -178,6 +178,7 @@
   "callback_http_error": "Greška pri slanju potpisane transakcije na callback:",
   "callback_connection_error": "Nije moguće poslati potpisanu transakciju na callback:",
   "callback_connection_reason": "Razlog: greška pri povezivanju",
+  "callback_destination": "Potpisana transakcija će biti poslata na {}",
   "send_error2": "Novčanik nije mogao biti pronađen ili nije aktiviran",
   "send_good": "Uspješno",
   "send_good_cheque": "Транзакция успешно отправлена в блокчейн, чек выплачен.",

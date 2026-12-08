@@ -12,6 +12,7 @@ from keyboards.common_keyboards import get_kb_return, get_kb_send, get_return_bu
 
 from other.lang_tools import my_gettext
 from other.web_tools import get_web_request
+from other.sep7_callback import callback_button_name, callback_host
 from infrastructure.services.app_context import AppContext
 from infrastructure.services.notification_badge_service import (
     NotificationBadgeService,
@@ -393,18 +394,30 @@ async def cmd_show_sign(
             json={"xdr": xdr_uri},
         )
 
+    too_long = len(msg) > 4000
     if use_send:
         kb = get_kb_send(chat_id, app_context=app_context)
         if tools:
             kb = get_kb_send(chat_id, with_tools=tools, app_context=app_context)
         if callback_url:
+            host = callback_host(callback_url)
             kb = get_kb_send(
                 chat_id,
                 with_tools=True,
-                tool_name="callback",
+                tool_name=callback_button_name(host),
                 can_send=False,
                 app_context=app_context,
             )
+            if host and not too_long:
+                # Destination leads the screen so the user sees where the
+                # signed XDR goes before the XDR itself.
+                destination = my_gettext(
+                    chat_id,
+                    "callback_destination",
+                    (escape(host),),
+                    app_context=app_context,
+                )
+                msg = f"<b>{destination}</b>\n\n{msg}"
         if wallet_connect:
             kb = get_kb_send(
                 chat_id,
@@ -428,7 +441,7 @@ async def cmd_show_sign(
     else:
         kb = get_kb_return(chat_id, app_context=app_context)
 
-    if len(msg) > 4000:
+    if too_long:
         await send_message(
             session,
             chat_id,

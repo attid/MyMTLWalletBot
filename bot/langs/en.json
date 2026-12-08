@@ -205,6 +205,7 @@
   "callback_http_error": "Error sending the signed transaction to callback:",
   "callback_connection_error": "Could not send the signed transaction to callback:",
   "callback_connection_reason": "Reason: connection error",
+  "callback_destination": "The signed transaction will be sent to {}",
   "send_error2": "The wallet could not be found or is not activated",
   "send_good": "Success",
   "send_good_cheque": "Transaction has been successfully sent to the blockchain, the cheque has been paid out.",

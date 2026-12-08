@@ -65,6 +65,7 @@
   "callback_http_error": "የተፈረመውን ግብይት ወደ callback ለመላክ ስህተት ተፈጥሯል፦",
   "callback_connection_error": "የተፈረመውን ግብይት ወደ callback መላክ አልተቻለም፦",
   "callback_connection_reason": "ምክንያት፦ የግንኙነት ስህተት",
+  "callback_destination": "የተፈረመው ግብይት ወደ {} ይላካል",
   "send_error2": "የwallet ሊገኝ አልቻለም ወይም አልነቃም።",
   "send_good": "ስኬት",
   "send_issuer": "ለምሳሌ የሰጪውን አድራሻ አስገባ {}",

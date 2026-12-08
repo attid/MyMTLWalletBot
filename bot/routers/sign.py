@@ -1,7 +1,6 @@
 import asyncio
 from datetime import datetime, timedelta
 from html import escape
-from urllib.parse import urlsplit
 import jsonpickle  # type: ignore
 from aiogram import Router, types, F
 from aiogram.fsm.state import StatesGroup, State
@@ -19,6 +18,7 @@ from middleware.notification_activity import complete_notification_flow
 
 from other.mytypes import MyResponse
 from other.web_tools import http_session_manager
+from other.sep7_callback import safe_callback_destination
 from routers.start_msg import cmd_show_balance, cmd_info_message
 from infrastructure.utils.telegram_utils import (
     my_gettext,
@@ -41,21 +41,6 @@ from shared.constants import REDIS_TX_PREFIX
 from other import faststream_tools
 from other.faststream_tools import publish_pending_tx
 from keyboards.webapp import webapp_decode_button, webapp_sign_keyboard
-
-
-def safe_callback_destination(callback_url: str) -> str:
-    """Return a user-safe callback URL without credentials or secret parameters."""
-    try:
-        parsed = urlsplit(callback_url)
-        if not parsed.scheme or not parsed.hostname:
-            raise ValueError("callback URL must include scheme and host")
-        hostname = f"[{parsed.hostname}]" if ":" in parsed.hostname else parsed.hostname
-        netloc = hostname
-        if parsed.port is not None:
-            netloc = f"{netloc}:{parsed.port}"
-        return f"{parsed.scheme}://{netloc}{parsed.path}"
-    except (TypeError, ValueError):
-        return "invalid callback URL"
 
 
 def format_horizon_send_error(ex: BaseHorizonError) -> str:

@@ -64,6 +64,7 @@
   "callback_http_error": "Սխալ՝ ստորագրված գործարքը callback-ին ուղարկելիս.",
   "callback_connection_error": "Չհաջողվեց ստորագրված գործարքը callback-ին ուղարկել.",
   "callback_connection_reason": "Պատճառ՝ կապի սխալ",
+  "callback_destination": "Ստորագրված գործարքը կուղարկվի {}",
   "send_error2": "Դրամապանակը չի գտնվել կամ ակտիվացված չէ",
   "send_good": "Հաջողված է",
   "send_issuer": "Մուտքագրեք թողարկողի հասցեն, օրինակ՝ {}",
