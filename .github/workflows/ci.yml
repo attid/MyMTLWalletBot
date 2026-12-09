@@ -143,9 +143,16 @@ jobs:
           cache-from: type=gha,scope=${{ matrix.cache_scope }}
           cache-to: type=gha,mode=max,scope=${{ matrix.cache_scope }}
 
-
+  notify-telegram:
+    # One message per push: publish-images is a matrix (bot, webapp), so the
+    # notification lives here and runs only after every image is published.
+    if: github.event_name == 'push' && github.ref == 'refs/heads/main'
+    needs:
+      - publish-images
+    runs-on: ubuntu-latest
+    steps:
       - name: Notify Telegram
-        # Notification only: a Telegram/TLS hiccup must not fail the publish job.
+        # Notification only: a Telegram/TLS hiccup must not fail the run.
         continue-on-error: true
         run: |
           SHORT_SHA=${GITHUB_SHA::7}
