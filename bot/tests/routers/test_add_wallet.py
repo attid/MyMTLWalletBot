@@ -4,6 +4,8 @@ from aiogram.fsm.storage.base import StorageKey
 from loguru import logger
 from stellar_sdk import Keypair
 
+from infrastructure.services.free_wallet_provisioning import MasterWallet
+
 from routers.add_wallet import (
     router as add_wallet_router,
     StateAddWallet,
@@ -376,6 +378,52 @@ async def test_add_wallet_new_key_retries_create_account_with_rebuild(
     ]
     assert len(transaction_requests) == 3
     assert len(master_loads) == 3
+
+
+@pytest.mark.asyncio
+async def test_add_wallet_new_key_releases_db_connection_before_lock_and_provisioning(
+    mock_telegram, mock_session, router_app_context, setup_add_wallet_mocks
+):
+    """The pool connection must go back before the lock queue and Horizon.
+
+    `count_free_wallets` and the master wallet read open a transaction on the
+    handler session. Without the commit it stays checked out through the queue
+    wait and every provisioning request (minutes when Horizon degrades).
+    """
+    events: list[str] = []
+    mock_session.commit.side_effect = lambda: events.append("commit")
+
+    mock_lock = MagicMock()
+    mock_lock.waiting_count.return_value = 2
+    mock_lock.__aenter__ = AsyncMock(side_effect=lambda: events.append("lock"))
+    mock_lock.__aexit__ = AsyncMock()
+
+    dp = router_app_context.dispatcher
+    dp.callback_query.middleware(RouterTestMiddleware(router_app_context, mock_session))
+    dp.include_router(add_wallet_router)
+
+    with (
+        patch("routers.add_wallet.new_wallet_lock", mock_lock),
+        patch(
+            "routers.add_wallet.ensure_provisioned",
+            AsyncMock(side_effect=lambda **kwargs: events.append("provision")),
+        ) as mock_provision,
+    ):
+        await dp.feed_update(
+            router_app_context.bot,
+            create_callback_update(123, "AddWalletNewKey"),
+        )
+
+    # Reads (free-wallet count, master wallet) are committed before the queue
+    # wait; the only later commit is the wallet INSERT.
+    assert events == ["commit", "lock", "commit", "provision"]
+    master = mock_provision.await_args.kwargs["master_wallet"]
+    assert master == MasterWallet(
+        public_key=setup_add_wallet_mocks.master_wallet.public_key,
+        secret=setup_add_wallet_mocks.ctx.encryption_service.decrypt.return_value,
+    )
+    assert "wallet_repository" not in mock_provision.await_args.kwargs
+    assert "your position in the queue is 2" in get_all_texts(mock_telegram)
 
 
 @pytest.mark.asyncio

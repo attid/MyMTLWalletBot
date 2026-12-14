@@ -7,6 +7,12 @@ for the project assets and notifier subscription.
 Callers must hold `other.locks.new_wallet_lock`: every transaction is submitted
 from the same master account, so concurrent provisioning would race on the
 master account sequence number.
+
+`ensure_provisioned` performs no database access. Callers read the master wallet
+with `load_master_wallet` and end their DB transaction (`session.commit()`)
+before calling it: the session lives for the whole handler, and an open
+transaction keeps a pool connection checked out through every Horizon request
+made here and through the wait for the lock.
 """
 
 from dataclasses import dataclass
@@ -36,6 +42,45 @@ class ProvisionResult:
     account_created: bool
     account_existed: bool
     trustlines_created: int
+
+
+@dataclass(frozen=True)
+class MasterWallet:
+    """Funding account for free wallets (DB row ``user_id=0``), decrypted."""
+
+    public_key: str
+    secret: str
+
+
+async def load_master_wallet(
+    *,
+    wallet_repository: Any,
+    encryption_service: Any,
+) -> MasterWallet:
+    """Read the master wallet and decrypt its secret.
+
+    Returns plain values, so the caller can commit right after this call
+    (releasing the pool connection) and still use the result afterwards.
+    """
+    try:
+        master_wallet = await wallet_repository.get_default_wallet(0)
+    except Exception as e:
+        raise WalletProvisioningError("load_master_wallet", e) from e
+    if master_wallet is None or not master_wallet.secret_key:
+        raise WalletProvisioningError(
+            "load_master_wallet",
+            RuntimeError("master wallet with secret key not found"),
+        )
+    try:
+        master_secret = encryption_service.decrypt(master_wallet.secret_key, "0")
+    except Exception as e:
+        raise WalletProvisioningError("decrypt_master_secret", e) from e
+    if not master_secret:
+        raise WalletProvisioningError(
+            "decrypt_master_secret",
+            RuntimeError("master wallet secret decryption returned empty value"),
+        )
+    return MasterWallet(public_key=master_wallet.public_key, secret=master_secret)
 
 
 def missing_free_wallet_assets(
@@ -145,8 +190,7 @@ async def _submit_create_account_with_retries(
 async def ensure_provisioned(
     *,
     stellar_service: Any,
-    encryption_service: Any,
-    wallet_repository: Any,
+    master_wallet: MasterWallet,
     notification_service: Any,
     user_id: int,
     public_key: str,
@@ -156,7 +200,13 @@ async def ensure_provisioned(
 ) -> ProvisionResult:
     """Activate a free wallet on-chain and make it usable.
 
+    Makes no database calls: the caller loads ``master_wallet`` with
+    `load_master_wallet` and ends its DB transaction before calling, so no
+    pool connection is held while the Horizon requests below run.
+
     Args:
+        master_wallet: funding account for `create_account`. Unused when
+            `account_exists` is True.
         account_exists: caller-known account state. Pass False for a freshly
             generated keypair. Callers that already loaded account details must
             pass their result so this function never probes Horizon again under
@@ -180,31 +230,12 @@ async def ensure_provisioned(
             public_key,
         )
     else:
-        try:
-            master_wallet = await wallet_repository.get_default_wallet(0)
-        except Exception as e:
-            raise WalletProvisioningError("load_master_wallet", e) from e
-        if master_wallet is None or not master_wallet.secret_key:
-            raise WalletProvisioningError(
-                "load_master_wallet",
-                RuntimeError("master wallet with secret key not found"),
-            )
-        try:
-            master_secret = encryption_service.decrypt(master_wallet.secret_key, "0")
-        except Exception as e:
-            raise WalletProvisioningError("decrypt_master_secret", e) from e
-        if not master_secret:
-            raise WalletProvisioningError(
-                "decrypt_master_secret",
-                RuntimeError("master wallet secret decryption returned empty value"),
-            )
-
         await _submit_create_account_with_retries(
             service=stellar_service,
             user_id=user_id,
             source_account_id=master_wallet.public_key,
             destination_account_id=public_key,
-            master_secret=master_secret,
+            master_secret=master_wallet.secret,
         )
 
     if notification_service is not None:

@@ -1,3 +1,4 @@
+import inspect
 from unittest.mock import AsyncMock, MagicMock
 
 import pytest
@@ -5,8 +6,10 @@ from loguru import logger
 
 from infrastructure.services.free_wallet_provisioning import (
     FREE_WALLET_ASSETS,
+    MasterWallet,
     WalletProvisioningError,
     ensure_provisioned,
+    load_master_wallet,
     missing_free_wallet_assets,
 )
 
@@ -33,6 +36,7 @@ class FakeStellarService:
         self.create_error = create_error
         self.exists_checks: list[str] = []
         self.create_attempts = 0
+        self.sources: list[str] = []
         self.submitted: list[str] = []
         self.trustlines: list[str] = []
 
@@ -44,6 +48,7 @@ class FakeStellarService:
 
     async def build_payment_transaction(self, **kwargs) -> str:
         self.create_attempts += 1
+        self.sources.append(kwargs["source_account_id"])
         return "xdr-create"
 
     async def sign_transaction(self, xdr: str, secret: str) -> str:
@@ -71,7 +76,8 @@ def stellar_service() -> FakeStellarService:
 
 
 @pytest.fixture
-def master_wallet() -> MagicMock:
+def master_wallet_row() -> MagicMock:
+    """Master wallet ORM row as `get_default_wallet(0)` returns it."""
     wallet = MagicMock()
     wallet.public_key = MASTER_PUBLIC_KEY
     wallet.secret_key = "ENC_MASTER"
@@ -79,9 +85,9 @@ def master_wallet() -> MagicMock:
 
 
 @pytest.fixture
-def wallet_repository(master_wallet) -> MagicMock:
+def wallet_repository(master_wallet_row) -> MagicMock:
     repo = MagicMock()
-    repo.get_default_wallet = AsyncMock(return_value=master_wallet)
+    repo.get_default_wallet = AsyncMock(return_value=master_wallet_row)
     return repo
 
 
@@ -90,6 +96,11 @@ def encryption_service() -> MagicMock:
     service = MagicMock()
     service.decrypt = MagicMock(return_value=MASTER_SECRET)
     return service
+
+
+@pytest.fixture
+def master_wallet() -> MasterWallet:
+    return MasterWallet(public_key=MASTER_PUBLIC_KEY, secret=MASTER_SECRET)
 
 
 @pytest.fixture
@@ -102,8 +113,7 @@ def notification_service() -> MagicMock:
 async def _provision(
     *,
     stellar_service,
-    wallet_repository,
-    encryption_service,
+    master_wallet,
     notification_service,
     account_exists: bool = False,
     assets=None,
@@ -111,8 +121,7 @@ async def _provision(
 ):
     return await ensure_provisioned(
         stellar_service=stellar_service,
-        encryption_service=encryption_service,
-        wallet_repository=wallet_repository,
+        master_wallet=master_wallet,
         notification_service=notification_service,
         user_id=123,
         public_key=USER_PUBLIC_KEY,
@@ -128,18 +137,108 @@ def _capture_logs():
     return messages, sink_id
 
 
+def test_ensure_provisioned_has_no_database_dependencies():
+    """Provisioning runs Horizon requests under `new_wallet_lock`: a DB
+    dependency here would keep a pool connection checked out for all of them."""
+    parameters = inspect.signature(ensure_provisioned).parameters
+
+    assert "wallet_repository" not in parameters
+    assert "encryption_service" not in parameters
+    assert "session" not in parameters
+
+
+async def test_load_master_wallet_returns_decrypted_values(
+    wallet_repository, encryption_service
+):
+    result = await load_master_wallet(
+        wallet_repository=wallet_repository,
+        encryption_service=encryption_service,
+    )
+
+    assert result == MasterWallet(public_key=MASTER_PUBLIC_KEY, secret=MASTER_SECRET)
+    wallet_repository.get_default_wallet.assert_awaited_once_with(0)
+    encryption_service.decrypt.assert_called_once_with("ENC_MASTER", "0")
+
+
+async def test_load_master_wallet_missing_row_raises_with_step(encryption_service):
+    repo = MagicMock()
+    repo.get_default_wallet = AsyncMock(return_value=None)
+
+    with pytest.raises(WalletProvisioningError) as exc_info:
+        await load_master_wallet(
+            wallet_repository=repo, encryption_service=encryption_service
+        )
+
+    assert exc_info.value.step == "load_master_wallet"
+    encryption_service.decrypt.assert_not_called()
+
+
+async def test_load_master_wallet_row_without_secret_raises_with_step(
+    master_wallet_row, encryption_service
+):
+    master_wallet_row.secret_key = None
+
+    with pytest.raises(WalletProvisioningError) as exc_info:
+        await load_master_wallet(
+            wallet_repository=MagicMock(
+                get_default_wallet=AsyncMock(return_value=master_wallet_row)
+            ),
+            encryption_service=encryption_service,
+        )
+
+    assert exc_info.value.step == "load_master_wallet"
+
+
+async def test_load_master_wallet_repository_error_raises_with_step(
+    encryption_service,
+):
+    repo = MagicMock()
+    repo.get_default_wallet = AsyncMock(side_effect=RuntimeError("db down"))
+
+    with pytest.raises(WalletProvisioningError) as exc_info:
+        await load_master_wallet(
+            wallet_repository=repo, encryption_service=encryption_service
+        )
+
+    assert exc_info.value.step == "load_master_wallet"
+
+
+async def test_load_master_wallet_decrypt_error_raises_with_step(wallet_repository):
+    encryption_service = MagicMock()
+    encryption_service.decrypt = MagicMock(side_effect=ValueError("bad key"))
+
+    with pytest.raises(WalletProvisioningError) as exc_info:
+        await load_master_wallet(
+            wallet_repository=wallet_repository,
+            encryption_service=encryption_service,
+        )
+
+    assert exc_info.value.step == "decrypt_master_secret"
+
+
+async def test_load_master_wallet_empty_secret_raises_with_step(wallet_repository):
+    encryption_service = MagicMock()
+    encryption_service.decrypt = MagicMock(return_value=None)
+
+    with pytest.raises(WalletProvisioningError) as exc_info:
+        await load_master_wallet(
+            wallet_repository=wallet_repository,
+            encryption_service=encryption_service,
+        )
+
+    assert exc_info.value.step == "decrypt_master_secret"
+
+
 async def test_creates_account_trustlines_and_subscription(
     stellar_service,
-    wallet_repository,
-    encryption_service,
+    master_wallet,
     notification_service,
 ):
     logs, sink_id = _capture_logs()
     try:
         result = await _provision(
             stellar_service=stellar_service,
-            wallet_repository=wallet_repository,
-            encryption_service=encryption_service,
+            master_wallet=master_wallet,
             notification_service=notification_service,
         )
     finally:
@@ -149,6 +248,7 @@ async def test_creates_account_trustlines_and_subscription(
     assert result.account_existed is False
     assert result.trustlines_created == len(FREE_WALLET_ASSETS)
     assert stellar_service.create_attempts == 1
+    assert stellar_service.sources == [MASTER_PUBLIC_KEY]
     assert stellar_service.trustlines == [a.code for a in FREE_WALLET_ASSETS]
     notification_service.subscribe.assert_awaited_once_with(USER_PUBLIC_KEY)
     assert any("wallet_provision_start" in m for m in logs)
@@ -158,14 +258,13 @@ async def test_creates_account_trustlines_and_subscription(
 
 
 async def test_skips_create_account_when_account_exists(
-    wallet_repository, encryption_service, notification_service
+    stellar_service, master_wallet, notification_service
 ):
     stellar_service = FakeStellarService(exists_checks=(True,))
 
     result = await _provision(
         stellar_service=stellar_service,
-        wallet_repository=wallet_repository,
-        encryption_service=encryption_service,
+        master_wallet=master_wallet,
         notification_service=notification_service,
         account_exists=True,
     )
@@ -173,12 +272,11 @@ async def test_skips_create_account_when_account_exists(
     assert result.account_existed is True
     assert result.account_created is False
     assert stellar_service.create_attempts == 0
-    wallet_repository.get_default_wallet.assert_not_awaited()
     assert stellar_service.trustlines == [a.code for a in FREE_WALLET_ASSETS]
 
 
 async def test_creates_only_requested_assets(
-    wallet_repository, encryption_service, notification_service
+    stellar_service, master_wallet, notification_service
 ):
     """Retries pass only missing trustlines, not all project assets."""
     stellar_service = FakeStellarService(exists_checks=(True,))
@@ -186,8 +284,7 @@ async def test_creates_only_requested_assets(
 
     result = await _provision(
         stellar_service=stellar_service,
-        wallet_repository=wallet_repository,
-        encryption_service=encryption_service,
+        master_wallet=master_wallet,
         notification_service=notification_service,
         account_exists=True,
         assets=missing,
@@ -198,15 +295,14 @@ async def test_creates_only_requested_assets(
 
 
 async def test_retries_create_account_and_reports_step(
-    wallet_repository, encryption_service, notification_service
+    stellar_service, master_wallet, notification_service
 ):
     stellar_service = FakeStellarService(fail_create_attempts=3)
 
     with pytest.raises(WalletProvisioningError) as exc_info:
         await _provision(
             stellar_service=stellar_service,
-            wallet_repository=wallet_repository,
-            encryption_service=encryption_service,
+            master_wallet=master_wallet,
             notification_service=notification_service,
         )
 
@@ -216,7 +312,7 @@ async def test_retries_create_account_and_reports_step(
 
 
 async def test_lost_response_with_existing_account_counts_as_created(
-    wallet_repository, encryption_service, notification_service
+    master_wallet, notification_service
 ):
     stellar_service = FakeStellarService(
         exists_checks=(False, True), create_error="op_already_exists"
@@ -224,8 +320,7 @@ async def test_lost_response_with_existing_account_counts_as_created(
 
     result = await _provision(
         stellar_service=stellar_service,
-        wallet_repository=wallet_repository,
-        encryption_service=encryption_service,
+        master_wallet=master_wallet,
         notification_service=notification_service,
     )
 
@@ -234,7 +329,7 @@ async def test_lost_response_with_existing_account_counts_as_created(
 
 
 async def test_subscription_failure_does_not_break_provisioning(
-    stellar_service, wallet_repository, encryption_service
+    stellar_service, master_wallet
 ):
     notification_service = MagicMock()
     notification_service.subscribe = AsyncMock(
@@ -243,50 +338,16 @@ async def test_subscription_failure_does_not_break_provisioning(
 
     result = await _provision(
         stellar_service=stellar_service,
-        wallet_repository=wallet_repository,
-        encryption_service=encryption_service,
+        master_wallet=master_wallet,
         notification_service=notification_service,
     )
 
     assert result.trustlines_created == len(FREE_WALLET_ASSETS)
 
 
-async def test_missing_master_wallet_raises_with_step(encryption_service):
-    repo = MagicMock()
-    repo.get_default_wallet = AsyncMock(return_value=None)
-
-    with pytest.raises(WalletProvisioningError) as exc_info:
-        await _provision(
-            stellar_service=FakeStellarService(),
-            wallet_repository=repo,
-            encryption_service=encryption_service,
-            notification_service=None,
-        )
-
-    assert exc_info.value.step == "load_master_wallet"
-
-
-async def test_empty_master_secret_raises_with_step(
-    wallet_repository, notification_service
-):
-    encryption_service = MagicMock()
-    encryption_service.decrypt = MagicMock(return_value=None)
-
-    with pytest.raises(WalletProvisioningError) as exc_info:
-        await _provision(
-            stellar_service=FakeStellarService(),
-            wallet_repository=wallet_repository,
-            encryption_service=encryption_service,
-            notification_service=notification_service,
-        )
-
-    assert exc_info.value.step == "decrypt_master_secret"
-
-
 async def test_trustline_failure_reports_asset_step(
-    wallet_repository, encryption_service, notification_service
+    stellar_service, master_wallet, notification_service
 ):
-    stellar_service = FakeStellarService()
     first_asset = FREE_WALLET_ASSETS[0]
 
     async def failing_build_change_trust(
@@ -303,8 +364,7 @@ async def test_trustline_failure_reports_asset_step(
     with pytest.raises(WalletProvisioningError) as exc_info:
         await _provision(
             stellar_service=stellar_service,
-            wallet_repository=wallet_repository,
-            encryption_service=encryption_service,
+            master_wallet=master_wallet,
             notification_service=notification_service,
         )
 

@@ -17,6 +17,7 @@ from other.locks import new_wallet_lock
 from infrastructure.services.app_context import AppContext
 from infrastructure.services.free_wallet_provisioning import (
     ensure_provisioned,
+    load_master_wallet,
 )
 
 
@@ -203,6 +204,17 @@ async def cq_add_new_key(
             )
             return
 
+        # Every DB read goes before the lock. The commit ends the read transaction,
+        # so the pool connection goes back before the queue wait and before any
+        # Horizon request: provisioning itself touches no DB.
+        create_step = "load_master_wallet"
+        master_wallet = await load_master_wallet(
+            wallet_repository=wallet_repo,
+            encryption_service=app_context.encryption_service,
+        )
+        create_step = "release_db_connection"
+        await session.commit()
+
         msg = my_gettext(callback, "try_send", app_context=app_context)
         create_step = "lock_waiting_count"
         waiting_count = new_wallet_lock.waiting_count()
@@ -263,8 +275,7 @@ async def cq_add_new_key(
             create_step = "provision_free_wallet"
             await ensure_provisioned(
                 stellar_service=app_context.stellar_service,
-                encryption_service=app_context.encryption_service,
-                wallet_repository=wallet_repo,
+                master_wallet=master_wallet,
                 notification_service=app_context.notification_service,
                 user_id=callback.from_user.id,
                 public_key=kp.public_key,

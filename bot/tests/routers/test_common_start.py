@@ -9,6 +9,7 @@ from routers.common_start import (
 from core.use_cases.user.update_profile import UpdateUserProfile
 from middleware.notification_activity import NotificationActivityMiddleware
 from core.domain.value_objects import Balance
+from infrastructure.services.free_wallet_provisioning import MasterWallet
 from tests.conftest import (
     RouterTestMiddleware,
     create_callback_update,
@@ -379,6 +380,100 @@ async def test_cmd_start_retry_skips_provisioning_when_secret_decrypt_fails(
 
     mock_provision.assert_not_awaited()
     mock_balance.assert_awaited_once()
+
+
+@pytest.mark.asyncio
+async def test_cmd_start_new_user_releases_db_connection_before_provisioning(
+    mock_telegram, mock_session, router_app_context, setup_common_start_mocks
+):
+    """Registration flow: the pool connection goes back before the lock queue.
+
+    The master wallet read opens a transaction on the handler session; without
+    the commit it stays checked out through the lock wait and every Horizon
+    request of `ensure_provisioned`.
+    """
+    events: list[str] = []
+    mock_session.commit.side_effect = lambda: events.append("commit")
+    setup_common_start_mocks.ctx.encryption_service.decrypt = MagicMock(
+        return_value="MASTER_SECRET"
+    )
+
+    mock_lock = MagicMock()
+    mock_lock.__aenter__ = AsyncMock(side_effect=lambda: events.append("lock"))
+    mock_lock.__aexit__ = AsyncMock()
+
+    dp = router_app_context.dispatcher
+    dp.message.middleware(RouterTestMiddleware(router_app_context, mock_session))
+    dp.include_router(start_router)
+
+    with (
+        patch("routers.common_start.check_user_lang", AsyncMock(return_value=None)),
+        patch("routers.common_start.cmd_language", AsyncMock()),
+        patch("routers.common_start.new_wallet_lock", mock_lock),
+        patch(
+            "routers.common_start.ensure_provisioned",
+            AsyncMock(side_effect=lambda **kwargs: events.append("provision")),
+        ) as mock_provision,
+    ):
+        await dp.feed_update(
+            router_app_context.bot, create_message_update(123, "/start")
+        )
+
+    # Registration commit, master wallet read commit, then lock and provisioning
+    # with no DB access of its own.
+    assert events == ["commit", "commit", "lock", "provision"]
+    assert mock_provision.await_args.kwargs["master_wallet"] == MasterWallet(
+        public_key=setup_common_start_mocks.wallet.public_key,
+        secret="MASTER_SECRET",
+    )
+    assert "wallet_repository" not in mock_provision.await_args.kwargs
+
+
+@pytest.mark.asyncio
+async def test_cmd_start_retry_releases_db_connection_before_horizon_and_lock(
+    mock_telegram, mock_session, router_app_context, setup_common_start_mocks
+):
+    """Retry flow: commit precedes the Horizon probe, the lock wait and provisioning."""
+    events: list[str] = []
+    mock_session.commit.side_effect = lambda: events.append("commit")
+    setup_common_start_mocks.wallet.is_free = True
+    setup_common_start_mocks.wallet.use_pin = 0
+    setup_common_start_mocks.wallet.secret_key = "ENC_SECRET"
+    setup_common_start_mocks.ctx.encryption_service.decrypt = MagicMock(
+        return_value="SECRET"
+    )
+    setup_common_start_mocks.ctx.stellar_service.get_account_details = AsyncMock(
+        side_effect=lambda public_key: events.append("horizon")
+    )
+
+    mock_lock = MagicMock()
+    mock_lock.__aenter__ = AsyncMock(side_effect=lambda: events.append("lock"))
+    mock_lock.__aexit__ = AsyncMock()
+
+    dp = router_app_context.dispatcher
+    dp.message.middleware(RouterTestMiddleware(router_app_context, mock_session))
+    dp.include_router(start_router)
+
+    with (
+        patch("routers.common_start.check_user_lang", AsyncMock(return_value="en")),
+        patch("routers.common_start.cmd_show_balance", AsyncMock()),
+        patch("routers.common_start.new_wallet_lock", mock_lock),
+        patch(
+            "routers.common_start.ensure_provisioned",
+            AsyncMock(side_effect=lambda **kwargs: events.append("provision")),
+        ) as mock_provision,
+    ):
+        await dp.feed_update(
+            router_app_context.bot, create_message_update(123, "/start")
+        )
+
+    assert events.index("commit") < events.index("horizon")
+    assert events.index("horizon") < events.index("lock") < events.index("provision")
+    assert mock_provision.await_args.kwargs["account_exists"] is False
+    assert mock_provision.await_args.kwargs["master_wallet"] == MasterWallet(
+        public_key=setup_common_start_mocks.wallet.public_key,
+        secret="SECRET",
+    )
 
 
 @pytest.mark.asyncio

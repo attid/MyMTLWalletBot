@@ -13,6 +13,7 @@ from infrastructure.services.app_context import AppContext
 from infrastructure.services.free_wallet_provisioning import (
     FREE_WALLET_ASSETS,
     ensure_provisioned,
+    load_master_wallet,
     missing_free_wallet_assets,
 )
 from infrastructure.services.localization_service import LocalizationService
@@ -112,11 +113,16 @@ async def _provision_registered_wallet(
         return False
     wallet_repository = app_context.repository_factory.get_wallet_repository(session)
     try:
+        master_wallet = await load_master_wallet(
+            wallet_repository=wallet_repository,
+            encryption_service=app_context.encryption_service,
+        )
+        # Release the pool connection before the lock queue and Horizon requests.
+        await session.commit()
         async with new_wallet_lock:
             await ensure_provisioned(
                 stellar_service=app_context.stellar_service,
-                encryption_service=app_context.encryption_service,
-                wallet_repository=wallet_repository,
+                master_wallet=master_wallet,
                 notification_service=app_context.notification_service,
                 user_id=user_id,
                 public_key=public_key,
@@ -167,6 +173,25 @@ async def _retry_provisioning_if_account_missing(
     ):
         return
     try:
+        # DB reads first. The commit ends the read transaction, so the pool
+        # connection goes back before the Horizon probe, the lock wait and
+        # provisioning (which touches no DB).
+        secret_key = app_context.encryption_service.decrypt(
+            wallet.secret_key, str(user_id)
+        )
+        if not secret_key:
+            logger.warning(
+                "wallet_provision_retry_skip user_id={} public_key={} reason=secret_decrypt_failed",
+                user_id,
+                wallet.public_key,
+            )
+            return
+        master_wallet = await load_master_wallet(
+            wallet_repository=wallet_repository,
+            encryption_service=app_context.encryption_service,
+        )
+        await session.commit()
+
         account_details = await app_context.stellar_service.get_account_details(
             wallet.public_key
         )
@@ -180,21 +205,10 @@ async def _retry_provisioning_if_account_missing(
             ",".join(missing_assets),
             account_details is not None,
         )
-        secret_key = app_context.encryption_service.decrypt(
-            wallet.secret_key, str(user_id)
-        )
-        if not secret_key:
-            logger.warning(
-                "wallet_provision_retry_skip user_id={} public_key={} reason=secret_decrypt_failed",
-                user_id,
-                wallet.public_key,
-            )
-            return
         async with new_wallet_lock:
             await ensure_provisioned(
                 stellar_service=app_context.stellar_service,
-                encryption_service=app_context.encryption_service,
-                wallet_repository=wallet_repository,
+                master_wallet=master_wallet,
                 notification_service=app_context.notification_service,
                 user_id=user_id,
                 public_key=wallet.public_key,
