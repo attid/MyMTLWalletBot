@@ -1,8 +1,13 @@
 """On-chain provisioning for free Stellar wallets.
 
 A free wallet is written to the DB first (fast, crash-safe), then activated on
-the Stellar network: `create_account` funded from the master wallet, trustlines
-for the project assets and notifier subscription.
+the Stellar network: `create_account` funded from the master wallet and one
+transaction with a trustline per project asset.
+
+Provisioning never subscribes the wallet to the notifier: a subscription made
+while the wallet is still being set up delivers "new operation" messages about
+its own setup transactions, and the first screen the user sees is the one those
+messages land on. Call `subscribe_to_notifier` once a screen is rendered.
 
 Callers must hold `other.locks.new_wallet_lock`: every transaction is submitted
 from the same master account, so concurrent provisioning would race on the
@@ -191,7 +196,6 @@ async def ensure_provisioned(
     *,
     stellar_service: Any,
     master_wallet: MasterWallet,
-    notification_service: Any,
     user_id: int,
     public_key: str,
     secret_key: str,
@@ -202,7 +206,8 @@ async def ensure_provisioned(
 
     Makes no database calls: the caller loads ``master_wallet`` with
     `load_master_wallet` and ends its DB transaction before calling, so no
-    pool connection is held while the Horizon requests below run.
+    pool connection is held while the Horizon requests below run. Makes no
+    notifier calls either: see `subscribe_to_notifier`.
 
     Args:
         master_wallet: funding account for `create_account`. Unused when
@@ -238,64 +243,39 @@ async def ensure_provisioned(
             master_secret=master_wallet.secret,
         )
 
-    if notification_service is not None:
-        try:
-            await notification_service.subscribe(public_key)
-            logger.info(
-                "wallet_notification_subscribed user_id={} public_key={}",
-                user_id,
-                public_key,
-            )
-        except Exception as e:
-            # Subscription must not leave the user with a DB-only wallet.
-            logger.warning(
-                "wallet_notification_subscribe_failed user_id={} public_key={} error_type={} error={}",
-                user_id,
-                public_key,
-                type(e).__name__,
-                e,
-            )
-
     trustlines_created = 0
-    for asset in provision_assets:
+    if provision_assets:
+        asset_codes = ",".join(asset.code for asset in provision_assets)
         logger.info(
-            "wallet_trustline_create_start user_id={} public_key={} asset_code={}",
+            "wallet_trustline_create_start user_id={} public_key={} assets={}",
             user_id,
             public_key,
-            asset.code,
+            asset_codes,
         )
         try:
-            trust_xdr = await stellar_service.build_change_trust_transaction(
+            trust_xdr = await stellar_service.build_change_trust_transactions(
                 source_account_id=public_key,
-                asset_code=asset.code,
-                asset_issuer=asset.issuer,
+                assets=provision_assets,
             )
             signed_trust = await stellar_service.sign_transaction(trust_xdr, secret_key)
             await stellar_service.submit_transaction(signed_trust)
         except Exception as e:
             logger.warning(
-                "wallet_trustline_failed user_id={} public_key={} asset_code={} error_type={} error={}",
+                "wallet_trustlines_failed user_id={} public_key={} assets={} error_type={} error={}",
                 user_id,
                 public_key,
-                asset.code,
+                asset_codes,
                 type(e).__name__,
                 e,
             )
-            raise WalletProvisioningError(f"trustline_{asset.code}", e) from e
-        trustlines_created += 1
+            raise WalletProvisioningError("trustlines", e) from e
+        trustlines_created = len(provision_assets)
         logger.info(
-            "wallet_trustline_created user_id={} public_key={} asset_code={}",
+            "wallet_trustlines_created user_id={} public_key={} count={}",
             user_id,
             public_key,
-            asset.code,
+            trustlines_created,
         )
-
-    logger.info(
-        "wallet_trustlines_created user_id={} public_key={} count={}",
-        user_id,
-        public_key,
-        trustlines_created,
-    )
     logger.info(
         "wallet_provision_completed user_id={} public_key={} account_created={} account_existed={} trustlines={}",
         user_id,
@@ -310,3 +290,34 @@ async def ensure_provisioned(
         account_existed=account_exists,
         trustlines_created=trustlines_created,
     )
+
+
+async def subscribe_to_notifier(
+    *, notification_service: Any, user_id: int, public_key: str
+) -> None:
+    """Subscribe an activated wallet to the notifier.
+
+    Call it only after the user reached a rendered screen, never from inside
+    `ensure_provisioned`: the subscription is what lets "new operation"
+    messages about this wallet start arriving, and they must not become the
+    first thing a new user sees.
+    """
+    if notification_service is None:
+        return
+    try:
+        await notification_service.subscribe(public_key)
+        logger.info(
+            "wallet_notification_subscribed user_id={} public_key={}",
+            user_id,
+            public_key,
+        )
+    except Exception as e:
+        # The startup subscription sync repairs this later; the user must not
+        # get an error after the screen is already rendered.
+        logger.warning(
+            "wallet_notification_subscribe_failed user_id={} public_key={} error_type={} error={}",
+            user_id,
+            public_key,
+            type(e).__name__,
+            e,
+        )

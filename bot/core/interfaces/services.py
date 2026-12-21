@@ -1,7 +1,7 @@
 from __future__ import annotations
 
 from abc import ABC, abstractmethod
-from typing import Optional, Dict, Any, List, Tuple
+from typing import Optional, Dict, Any, List, Tuple, Sequence
 from core.domain.value_objects import Asset
 
 
@@ -87,6 +87,15 @@ class IStellarService(ABC):
         limit: str | None = None,
     ) -> str:
         """Build a change trust transaction."""
+        pass
+
+    @abstractmethod
+    async def build_change_trust_transactions(
+        self,
+        source_account_id: str,
+        assets: Sequence[Asset],
+    ) -> str:
+        """Build one transaction with a change trust operation per asset."""
         pass
 
     @abstractmethod

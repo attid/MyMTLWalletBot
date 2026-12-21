@@ -15,6 +15,7 @@ from infrastructure.services.free_wallet_provisioning import (
     ensure_provisioned,
     load_master_wallet,
     missing_free_wallet_assets,
+    subscribe_to_notifier,
 )
 from infrastructure.services.localization_service import LocalizationService
 
@@ -27,12 +28,16 @@ from keyboards.common_keyboards import (
 )
 from middleware.throttling import rate_limit
 from middleware.notification_activity import complete_notification_flow
-from routers.common_setting import cmd_language
 from routers.sign import cmd_check_xdr
 from routers.start_msg import cmd_show_balance, get_kb_default, get_start_text
 from infrastructure.utils.telegram_utils import send_message, clear_state
 
-from other.lang_tools import my_gettext, check_user_id, check_user_lang
+from other.lang_tools import (
+    check_user_id,
+    check_user_lang,
+    my_gettext,
+    pick_default_language,
+)
 from other.locks import new_wallet_lock
 
 router = Router()
@@ -48,7 +53,7 @@ async def _send_untracked_message(
     """Send a message outside the tracked UI flow.
 
     `send_message()` edits `last_message_id`, so an error sent that way is wiped
-    by the next screen (e.g. the language picker). This helper never touches the
+    by the next screen (e.g. the main screen). This helper never touches the
     tracked message id.
     """
     bot = app_context.bot
@@ -123,7 +128,6 @@ async def _provision_registered_wallet(
             await ensure_provisioned(
                 stellar_service=app_context.stellar_service,
                 master_wallet=master_wallet,
-                notification_service=app_context.notification_service,
                 user_id=user_id,
                 public_key=public_key,
                 secret_key=secret_key,
@@ -146,13 +150,16 @@ async def _provision_registered_wallet(
 
 async def _retry_provisioning_if_account_missing(
     *, user_id: int, session: AsyncSession, app_context: AppContext
-) -> None:
+) -> Optional[str]:
     """Best-effort repair path for free wallets left without an on-chain account.
 
     Never blocks the main screen: horizon/decrypt errors are only logged.
+    Returns the wallet's public key when it activated something on-chain, so the
+    caller can subscribe it to the notifier after the main screen is rendered.
     """
+    activated_public_key: Optional[str] = None
     if app_context.repository_factory is None:
-        return
+        return None
     wallet_repository = app_context.repository_factory.get_wallet_repository(session)
     try:
         wallet = await wallet_repository.get_default_wallet(user_id)
@@ -209,7 +216,6 @@ async def _retry_provisioning_if_account_missing(
             await ensure_provisioned(
                 stellar_service=app_context.stellar_service,
                 master_wallet=master_wallet,
-                notification_service=app_context.notification_service,
                 user_id=user_id,
                 public_key=wallet.public_key,
                 secret_key=secret_key,
@@ -222,6 +228,7 @@ async def _retry_provisioning_if_account_missing(
                     if asset.code in missing_assets
                 ],
             )
+            activated_public_key = wallet.public_key
     except Exception as e:
         logger.exception(
             "wallet_provision_retry_failed user_id={} public_key={} step={} error_type={} error={}",
@@ -231,6 +238,7 @@ async def _retry_provisioning_if_account_missing(
             type(e).__name__,
             e,
         )
+    return activated_public_key
 
 
 class SettingState(StatesGroup):
@@ -295,6 +303,10 @@ async def cmd_start(
         session, message.from_user.id, "Loading", app_context=app_context
     )
 
+    # Public key of a wallet this /start activated on-chain. The notifier
+    # subscription is deferred until the main screen below is rendered.
+    wallet_to_subscribe: Optional[str] = None
+
     if await check_user_lang(session, message.from_user.id) is None:
         # Refactored to use Clean Architecture Use Case
         use_case_factory = app_context.use_case_factory
@@ -303,6 +315,12 @@ async def cmd_start(
         register_use_case = use_case_factory.create_register_user(session)
         # A user row without language is not necessarily a new user.
         user_exists = await check_user_id(session, message.from_user.id)
+
+        # Telegram already knows the user's language. Asking for it on the very
+        # first screen was one more step a late notification could break.
+        language = pick_default_language(
+            message.from_user.language_code, l10n.lang_dict
+        )
 
         # Generate a new Stellar account
         mnemonic = app_context.stellar_service.generate_mnemonic()
@@ -327,17 +345,32 @@ async def cmd_start(
         await register_use_case.execute(
             user_id=message.from_user.id,
             username=message.from_user.username or "",
-            language="en",  # Default
+            language=language,
             public_key=public_key,
             secret_key=encrypted_secret,
             seed_key=encrypted_mnemonic,
             wallet_crypto_v2=wallet_crypto_v2,
         )
+        if user_exists and app_context.repository_factory is not None:
+            # RegisterUser leaves an existing row untouched, so the picked
+            # language must be stored here: otherwise every /start lands in
+            # this branch again.
+            user_repository = app_context.repository_factory.get_user_repository(
+                session
+            )
+            await user_repository.update_lang(message.from_user.id, language)
         await session.commit()
+        # The middlewares cached "en" for a user that did not exist yet, and the
+        # FSM copy pins it for every following update. Publish the picked
+        # language to both, or the first screen and the whole session stay English.
+        l10n.set_user_language(message.from_user.id, language)
+        await state.update_data(user_lang=language)
         logger.info(
-            "wallet_registration_start user_id={} public_key={}",
+            "wallet_registration_start user_id={} public_key={} language={} existing_user={}",
             message.from_user.id,
             public_key,
+            language,
+            user_exists,
         )
         if user_exists:
             # Legacy row without language: RegisterUser kept the existing wallet,
@@ -348,13 +381,15 @@ async def cmd_start(
                 message.from_user.id,
                 public_key,
             )
-        elif not await _provision_registered_wallet(
+        elif await _provision_registered_wallet(
             user_id=message.from_user.id,
             public_key=public_key,
             secret_key=secret_key,
             session=session,
             app_context=app_context,
         ):
+            wallet_to_subscribe = public_key
+        else:
             await _send_untracked_message(
                 message.from_user.id,
                 my_gettext(
@@ -364,23 +399,30 @@ async def cmd_start(
                 ),
                 app_context=app_context,
             )
-
-        # db_add_user_if_not_exists(session, message.from_user.id, message.from_user.username)
-        await cmd_language(session, message.from_user.id, l10n, app_context=app_context)
     else:
-        await _retry_provisioning_if_account_missing(
+        wallet_to_subscribe = await _retry_provisioning_if_account_missing(
             user_id=message.from_user.id, session=session, app_context=app_context
         )
-        await bot.send_chat_action(message.chat.id, ChatAction.TYPING)
-        await cmd_show_balance(
-            session, message.from_user.id, state, app_context=app_context
-        )
-        await check_update_username(
-            session,
-            message.from_user.id,
-            message.from_user.username or "",
-            state,
-            app_context=app_context,
+
+    await bot.send_chat_action(message.chat.id, ChatAction.TYPING)
+    await cmd_show_balance(
+        session, message.from_user.id, state, app_context=app_context
+    )
+    await check_update_username(
+        session,
+        message.from_user.id,
+        message.from_user.username or "",
+        state,
+        app_context=app_context,
+    )
+
+    if wallet_to_subscribe:
+        # Only now, with the main screen already rendered: notifications about
+        # the wallet's own setup transactions must not become the first screen.
+        await subscribe_to_notifier(
+            notification_service=app_context.notification_service,
+            user_id=message.from_user.id,
+            public_key=wallet_to_subscribe,
         )
     await complete_notification_flow(app_context, message.from_user.id)
 

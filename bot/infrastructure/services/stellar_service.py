@@ -1,4 +1,4 @@
-from typing import Callable, Dict, Any, Optional, List, TypeVar
+from typing import Callable, Dict, Any, Optional, List, Sequence, TypeVar
 from stellar_sdk import (
     ServerAsync,
     TransactionBuilder,
@@ -445,6 +445,37 @@ class StellarService(IStellarService):
             transaction.append_change_trust_op(asset, limit=limit)
         else:
             transaction.append_change_trust_op(asset)
+
+        return transaction.build().to_xdr()
+
+    async def build_change_trust_transactions(
+        self,
+        source_account_id: str,
+        assets: Sequence[Asset],
+    ) -> str:
+        """Build one transaction with a change_trust operation per asset.
+
+        One submission instead of one per asset: fewer Horizon requests, and the
+        notifier sees a single operation batch instead of a burst.
+        """
+        source_id = source_account_id
+
+        async def _load(server: ServerAsync) -> Any:
+            return await server.load_account(source_id)
+
+        source_account = await self._run("load_account", _load)
+
+        from stellar_sdk import TransactionBuilder, Asset as SdkAsset
+
+        transaction = TransactionBuilder(
+            source_account=source_account,
+            network_passphrase=self.network_passphrase,
+            base_fee=10000,
+        )
+        transaction.set_timeout(3000)
+
+        for asset in assets:
+            transaction.append_change_trust_op(SdkAsset(asset.code, asset.issuer))
 
         return transaction.build().to_xdr()
 

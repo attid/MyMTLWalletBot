@@ -1,10 +1,15 @@
+import base64
+
 import pytest
 from unittest.mock import AsyncMock, MagicMock, patch
 from aiogram.fsm.storage.base import StorageKey
 from loguru import logger
 from stellar_sdk import Keypair
 
-from infrastructure.services.free_wallet_provisioning import MasterWallet
+from infrastructure.services.free_wallet_provisioning import (
+    FREE_WALLET_ASSETS,
+    MasterWallet,
+)
 
 from routers.add_wallet import (
     router as add_wallet_router,
@@ -311,6 +316,89 @@ async def test_add_wallet_new_key_flow(
     # Success message
     all_texts = get_all_texts(mock_telegram)
     assert "send_good" in all_texts
+
+
+@pytest.mark.asyncio
+async def test_add_wallet_new_key_subscribes_to_notifier_after_success_screen(
+    mock_telegram, mock_horizon, router_app_context, setup_add_wallet_mocks
+):
+    """The wallet is activated with two transactions and subscribed only once
+    the success screen is on top: a subscription made during provisioning lets
+    the notifier report the wallet's own setup on top of that screen."""
+    dp = router_app_context.dispatcher
+    dp.callback_query.middleware(RouterTestMiddleware(router_app_context))
+    dp.include_router(add_wallet_router)
+
+    mock_lock = MagicMock()
+    mock_lock.waiting_count.return_value = 0
+    mock_lock.__aenter__ = AsyncMock()
+    mock_lock.__aexit__ = AsyncMock()
+
+    screens_when_subscribed: list[str] = []
+    subscribe = setup_add_wallet_mocks.ctx.notification_service.subscribe
+
+    def _subscribe(public_key):
+        latest = get_latest_msg(mock_telegram)
+        screens_when_subscribed.append(latest["data"]["text"] if latest else "")
+
+    subscribe.side_effect = _subscribe
+
+    with patch("routers.add_wallet.new_wallet_lock", mock_lock):
+        await dp.feed_update(
+            router_app_context.bot, create_callback_update(123, "AddWalletNewKey")
+        )
+
+    created_public_key = setup_add_wallet_mocks.add_wallet_uc.execute.call_args.kwargs[
+        "public_key"
+    ]
+    subscribe.assert_awaited_once_with(created_public_key)
+    assert len(screens_when_subscribed) == 1
+    assert "send_good" in screens_when_subscribed[0]
+
+    # create_account, then ONE transaction: its source is the new wallet itself
+    # and it carries every project asset with its issuer. Each change_trust
+    # operation names its issuer once, so the issuers occur once per operation.
+    transaction_requests = mock_horizon.get_requests("transactions")
+    assert len(transaction_requests) == 2
+    trustlines_xdr = base64.b64decode(transaction_requests[1]["data"]["tx"])
+    assert (
+        Keypair.from_public_key(created_public_key).raw_public_key() in trustlines_xdr
+    )
+    issuer_keys = {
+        Keypair.from_public_key(asset.issuer).raw_public_key()
+        for asset in FREE_WALLET_ASSETS
+    }
+    assert sum(trustlines_xdr.count(key) for key in issuer_keys) == len(
+        FREE_WALLET_ASSETS
+    )
+    for asset in FREE_WALLET_ASSETS:
+        assert asset.code.encode() in trustlines_xdr
+
+
+@pytest.mark.asyncio
+async def test_add_wallet_new_key_does_not_subscribe_when_provisioning_fails(
+    mock_telegram, mock_horizon, router_app_context, setup_add_wallet_mocks
+):
+    """A wallet that stayed DB-only must never reach the notifier."""
+    dp = router_app_context.dispatcher
+    dp.callback_query.middleware(RouterTestMiddleware(router_app_context))
+    dp.include_router(add_wallet_router)
+
+    mock_lock = MagicMock()
+    mock_lock.waiting_count.return_value = 0
+    mock_lock.__aenter__ = AsyncMock()
+    # A truthy __aexit__ result would swallow the provisioning error, which is
+    # exactly what this test is about.
+    mock_lock.__aexit__ = AsyncMock(return_value=None)
+    mock_horizon.set_transaction_response(successful=False, error="tx_bad_seq")
+
+    with patch("routers.add_wallet.new_wallet_lock", mock_lock):
+        await dp.feed_update(
+            router_app_context.bot, create_callback_update(123, "AddWalletNewKey")
+        )
+
+    setup_add_wallet_mocks.ctx.notification_service.subscribe.assert_not_awaited()
+    assert "send_good" not in get_all_texts(mock_telegram)
 
 
 @pytest.mark.asyncio

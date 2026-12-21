@@ -11,6 +11,7 @@ from infrastructure.services.free_wallet_provisioning import (
     ensure_provisioned,
     load_master_wallet,
     missing_free_wallet_assets,
+    subscribe_to_notifier,
 )
 
 MASTER_PUBLIC_KEY = "GAXLST7ZHHXGQGIIRJYICL4PRDFB4Q7KVL65HX6BN6DELPYOJEHZSPSG"
@@ -39,6 +40,8 @@ class FakeStellarService:
         self.sources: list[str] = []
         self.submitted: list[str] = []
         self.trustlines: list[str] = []
+        # One entry per trustline transaction build: the asset codes it carries.
+        self.trustline_builds: list[list[str]] = []
 
     async def check_account_exists(self, public_key: str) -> bool:
         self.exists_checks.append(public_key)
@@ -63,11 +66,11 @@ class FakeStellarService:
         self.submitted.append(xdr)
         return {"successful": True, "hash": "abc"}
 
-    async def build_change_trust_transaction(
-        self, source_account_id: str, asset_code: str, asset_issuer: str, limit=None
-    ) -> str:
-        self.trustlines.append(asset_code)
-        return f"xdr-trust-{asset_code}"
+    async def build_change_trust_transactions(self, source_account_id, assets) -> str:
+        codes = [asset.code for asset in assets]
+        self.trustline_builds.append(codes)
+        self.trustlines.extend(codes)
+        return "xdr-trust-" + ",".join(codes)
 
 
 @pytest.fixture
@@ -114,7 +117,6 @@ async def _provision(
     *,
     stellar_service,
     master_wallet,
-    notification_service,
     account_exists: bool = False,
     assets=None,
     secret_key: str = MASTER_SECRET,
@@ -122,7 +124,6 @@ async def _provision(
     return await ensure_provisioned(
         stellar_service=stellar_service,
         master_wallet=master_wallet,
-        notification_service=notification_service,
         user_id=123,
         public_key=USER_PUBLIC_KEY,
         secret_key=secret_key,
@@ -145,6 +146,14 @@ def test_ensure_provisioned_has_no_database_dependencies():
     assert "wallet_repository" not in parameters
     assert "encryption_service" not in parameters
     assert "session" not in parameters
+
+
+def test_ensure_provisioned_never_subscribes_to_the_notifier():
+    """A subscription made during provisioning delivers "new operation" messages
+    about the wallet's own setup, and they land on the user's first screen."""
+    parameters = inspect.signature(ensure_provisioned).parameters
+
+    assert "notification_service" not in parameters
 
 
 async def test_load_master_wallet_returns_decrypted_values(
@@ -229,17 +238,14 @@ async def test_load_master_wallet_empty_secret_raises_with_step(wallet_repositor
     assert exc_info.value.step == "decrypt_master_secret"
 
 
-async def test_creates_account_trustlines_and_subscription(
-    stellar_service,
-    master_wallet,
-    notification_service,
+async def test_creates_account_and_all_trustlines_in_two_transactions(
+    stellar_service, master_wallet
 ):
     logs, sink_id = _capture_logs()
     try:
         result = await _provision(
             stellar_service=stellar_service,
             master_wallet=master_wallet,
-            notification_service=notification_service,
         )
     finally:
         logger.remove(sink_id)
@@ -249,23 +255,28 @@ async def test_creates_account_trustlines_and_subscription(
     assert result.trustlines_created == len(FREE_WALLET_ASSETS)
     assert stellar_service.create_attempts == 1
     assert stellar_service.sources == [MASTER_PUBLIC_KEY]
-    assert stellar_service.trustlines == [a.code for a in FREE_WALLET_ASSETS]
-    notification_service.subscribe.assert_awaited_once_with(USER_PUBLIC_KEY)
+    # One create_account transaction, then ONE transaction carrying every
+    # trustline: a separate submission per asset was what kept a new user
+    # waiting half a minute.
+    all_codes = [a.code for a in FREE_WALLET_ASSETS]
+    assert stellar_service.trustline_builds == [all_codes]
+    assert stellar_service.trustlines == all_codes
+    assert stellar_service.submitted == [
+        "signed:xdr-create",
+        f"signed:xdr-trust-{','.join(all_codes)}",
+    ]
     assert any("wallet_provision_start" in m for m in logs)
     assert any("wallet_stellar_account_created" in m for m in logs)
     assert any("wallet_trustlines_created" in m for m in logs)
     assert any("wallet_provision_completed" in m for m in logs)
 
 
-async def test_skips_create_account_when_account_exists(
-    stellar_service, master_wallet, notification_service
-):
+async def test_skips_create_account_when_account_exists(stellar_service, master_wallet):
     stellar_service = FakeStellarService(exists_checks=(True,))
 
     result = await _provision(
         stellar_service=stellar_service,
         master_wallet=master_wallet,
-        notification_service=notification_service,
         account_exists=True,
     )
 
@@ -275,9 +286,7 @@ async def test_skips_create_account_when_account_exists(
     assert stellar_service.trustlines == [a.code for a in FREE_WALLET_ASSETS]
 
 
-async def test_creates_only_requested_assets(
-    stellar_service, master_wallet, notification_service
-):
+async def test_creates_only_requested_assets(stellar_service, master_wallet):
     """Retries pass only missing trustlines, not all project assets."""
     stellar_service = FakeStellarService(exists_checks=(True,))
     missing = [FREE_WALLET_ASSETS[-1]]
@@ -285,25 +294,21 @@ async def test_creates_only_requested_assets(
     result = await _provision(
         stellar_service=stellar_service,
         master_wallet=master_wallet,
-        notification_service=notification_service,
         account_exists=True,
         assets=missing,
     )
 
     assert result.trustlines_created == 1
-    assert stellar_service.trustlines == [missing[0].code]
+    assert stellar_service.trustline_builds == [[missing[0].code]]
 
 
-async def test_retries_create_account_and_reports_step(
-    stellar_service, master_wallet, notification_service
-):
+async def test_retries_create_account_and_reports_step(stellar_service, master_wallet):
     stellar_service = FakeStellarService(fail_create_attempts=3)
 
     with pytest.raises(WalletProvisioningError) as exc_info:
         await _provision(
             stellar_service=stellar_service,
             master_wallet=master_wallet,
-            notification_service=notification_service,
         )
 
     assert exc_info.value.step == "submit_create_account"
@@ -311,9 +316,7 @@ async def test_retries_create_account_and_reports_step(
     assert stellar_service.trustlines == []
 
 
-async def test_lost_response_with_existing_account_counts_as_created(
-    master_wallet, notification_service
-):
+async def test_lost_response_with_existing_account_counts_as_created(master_wallet):
     stellar_service = FakeStellarService(
         exists_checks=(False, True), create_error="op_already_exists"
     )
@@ -321,43 +324,19 @@ async def test_lost_response_with_existing_account_counts_as_created(
     result = await _provision(
         stellar_service=stellar_service,
         master_wallet=master_wallet,
-        notification_service=notification_service,
     )
 
     assert result.account_created is True
     assert stellar_service.trustlines == [a.code for a in FREE_WALLET_ASSETS]
 
 
-async def test_subscription_failure_does_not_break_provisioning(
+async def test_trustline_failure_reports_trustlines_step(
     stellar_service, master_wallet
 ):
-    notification_service = MagicMock()
-    notification_service.subscribe = AsyncMock(
-        side_effect=RuntimeError("notifier down")
-    )
+    async def failing_build_change_trust(source_account_id, assets) -> str:
+        raise RuntimeError("horizon 502")
 
-    result = await _provision(
-        stellar_service=stellar_service,
-        master_wallet=master_wallet,
-        notification_service=notification_service,
-    )
-
-    assert result.trustlines_created == len(FREE_WALLET_ASSETS)
-
-
-async def test_trustline_failure_reports_asset_step(
-    stellar_service, master_wallet, notification_service
-):
-    first_asset = FREE_WALLET_ASSETS[0]
-
-    async def failing_build_change_trust(
-        source_account_id: str, asset_code: str, asset_issuer: str, limit=None
-    ) -> str:
-        if asset_code == first_asset.code:
-            raise RuntimeError("horizon 502")
-        return f"xdr-trust-{asset_code}"
-
-    stellar_service.build_change_trust_transaction = (  # type: ignore[method-assign]
+    stellar_service.build_change_trust_transactions = (  # type: ignore[method-assign]
         failing_build_change_trust
     )
 
@@ -365,11 +344,88 @@ async def test_trustline_failure_reports_asset_step(
         await _provision(
             stellar_service=stellar_service,
             master_wallet=master_wallet,
-            notification_service=notification_service,
         )
 
-    assert exc_info.value.step == f"trustline_{first_asset.code}"
-    assert stellar_service.trustlines == []
+    assert exc_info.value.step == "trustlines"
+    # The account is already funded; a retry passes only the missing trustlines.
+    assert stellar_service.submitted == ["signed:xdr-create"]
+
+
+async def test_no_trustline_transaction_when_nothing_is_missing(
+    stellar_service, master_wallet
+):
+    result = await _provision(
+        stellar_service=stellar_service,
+        master_wallet=master_wallet,
+        account_exists=True,
+        assets=[],
+    )
+
+    assert result.trustlines_created == 0
+    assert stellar_service.trustline_builds == []
+    assert stellar_service.submitted == []
+
+
+async def test_trustline_submit_failure_reports_trustlines_step(
+    stellar_service, master_wallet
+):
+    async def failing_submit(xdr: str) -> dict:
+        if xdr.startswith("signed:xdr-trust-"):
+            raise RuntimeError("horizon timeout")
+        return await FakeStellarService.submit_transaction(stellar_service, xdr)
+
+    stellar_service.submit_transaction = failing_submit
+
+    with pytest.raises(WalletProvisioningError) as exc_info:
+        await _provision(
+            stellar_service=stellar_service,
+            master_wallet=master_wallet,
+        )
+
+    assert exc_info.value.step == "trustlines"
+    assert stellar_service.submitted == ["signed:xdr-create"]
+
+
+async def test_subscribe_to_notifier_logs_the_wallet(notification_service):
+    logs, sink_id = _capture_logs()
+    try:
+        await subscribe_to_notifier(
+            notification_service=notification_service,
+            user_id=123,
+            public_key=USER_PUBLIC_KEY,
+        )
+    finally:
+        logger.remove(sink_id)
+
+    notification_service.subscribe.assert_awaited_once_with(USER_PUBLIC_KEY)
+    assert any("wallet_notification_subscribed" in m for m in logs)
+
+
+async def test_subscribe_to_notifier_failure_does_not_break_the_screen(
+    notification_service,
+):
+    """The screen is already rendered when this runs; a notifier outage must
+    not turn into a user-facing error. The startup sync repairs it later."""
+    notification_service.subscribe = AsyncMock(
+        side_effect=RuntimeError("notifier down")
+    )
+    logs, sink_id = _capture_logs()
+    try:
+        await subscribe_to_notifier(
+            notification_service=notification_service,
+            user_id=123,
+            public_key=USER_PUBLIC_KEY,
+        )
+    finally:
+        logger.remove(sink_id)
+
+    assert any("wallet_notification_subscribe_failed" in m for m in logs)
+
+
+async def test_subscribe_to_notifier_without_service_is_a_noop():
+    await subscribe_to_notifier(
+        notification_service=None, user_id=123, public_key=USER_PUBLIC_KEY
+    )
 
 
 def test_missing_free_wallet_assets_detects_all_states():

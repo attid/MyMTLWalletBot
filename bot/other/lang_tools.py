@@ -1,3 +1,4 @@
+from collections.abc import Collection
 from typing import Union, Optional, Any
 from aiogram import types
 from sqlalchemy.ext.asyncio import AsyncSession
@@ -40,6 +41,29 @@ async def check_user_lang(session: AsyncSession, user_id: int):
     result = await session.execute(stmt)
     lang = result.scalar_one_or_none()
     return lang
+
+
+DEFAULT_LANGUAGE = "en"
+# Telegram reports Ukrainian as `uk`; the bot ships that translation as `ua.json`.
+LANGUAGE_CODE_ALIASES = {"uk": "ua"}
+
+
+def pick_default_language(
+    language_code: Optional[str], supported_languages: Collection[str]
+) -> str:
+    """Map a Telegram `language_code` to one of the bot's languages.
+
+    Telegram tags are IETF-like (`ru`, `pt-BR`, `zh-Hans`): only the language
+    subtag is matched. A missing or unsupported code falls back to English; the
+    user can change the language later in settings.
+    """
+    if not language_code:
+        return DEFAULT_LANGUAGE
+    base = language_code.strip().lower().replace("_", "-", 1).split("-", 1)[0]
+    base = LANGUAGE_CODE_ALIASES.get(base, base)
+    if base in supported_languages:
+        return base
+    return DEFAULT_LANGUAGE
 
 
 def my_gettext(

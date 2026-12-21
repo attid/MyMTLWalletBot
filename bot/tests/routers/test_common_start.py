@@ -1,7 +1,12 @@
-import pytest
+import os
+from contextlib import asynccontextmanager
 from unittest.mock import AsyncMock, MagicMock, patch
+
+import pytest
 from aiogram.fsm.storage.base import StorageKey
 
+from infrastructure.services.localization_service import LocalizationService
+from middleware.localization import LocalizationMiddleware
 from routers.common_start import (
     router as start_router,
     SettingState,
@@ -120,6 +125,14 @@ def setup_common_start_mocks(router_app_context):
             # Encryption Service
             self.ctx.encryption_service.encrypt = MagicMock(return_value="ENCRYPTED")
 
+            # Notifier: provisioning never subscribes; /start subscribes once the
+            # main screen is rendered.
+            self.ctx.notification_service = MagicMock()
+            self.ctx.notification_service.subscribe = AsyncMock()
+
+            # Languages the bot ships (file stems in bot/langs/).
+            self.ctx.localization_service.lang_dict = {"en": {}, "ru": {}, "ua": {}}
+
     return CommonStartMockHelper(router_app_context)
 
 
@@ -139,6 +152,39 @@ def get_all_texts(mock_telegram):
             for m in mock_telegram
             if m["method"] in ("sendMessage", "editMessageText")
         ]
+    )
+
+
+def record_screen_when_subscribed(mock_telegram, subscribe):
+    """Make the notifier subscription remember the screen on top at that moment."""
+    screens: list[str] = []
+
+    def _subscribe(public_key):
+        latest = get_latest_msg(mock_telegram)
+        screens.append(latest["data"]["text"] if latest else "")
+
+    subscribe.side_effect = _subscribe
+    return screens
+
+
+def create_start_update_with_language(user_id: int, language_code):
+    """`/start` update whose Telegram user carries a `language_code`.
+
+    aiogram models are frozen, so the shared `create_message_update` result is
+    rebuilt with `model_copy` instead of being mutated.
+    """
+    update = create_message_update(user_id, "/start")
+    message = update.message
+    return update.model_copy(
+        update={
+            "message": message.model_copy(
+                update={
+                    "from_user": message.from_user.model_copy(
+                        update={"language_code": language_code}
+                    )
+                }
+            )
+        }
     )
 
 
@@ -167,36 +213,174 @@ async def test_cmd_start_existing_user(
 async def test_cmd_start_new_user(
     mock_telegram, router_app_context, setup_common_start_mocks
 ):
-    """Test /start for new user: should register and show language selection."""
+    """New user: register, activate, then straight to the main screen.
+
+    There is no language picker any more (Telegram's `language_code` picks the
+    language) and the notifier subscription waits until the main screen is
+    rendered: notifications about the wallet's own setup used to land on the
+    first screen and turn its buttons into old buttons.
+    """
     dp = router_app_context.dispatcher
     dp.message.middleware(RouterTestMiddleware(router_app_context))
     dp.include_router(start_router)
 
     user_id = 123
+    subscribe = setup_common_start_mocks.ctx.notification_service.subscribe
+    screens_when_subscribed = record_screen_when_subscribed(mock_telegram, subscribe)
 
     with (
         patch("routers.common_start.check_user_lang", AsyncMock(return_value=None)),
-        patch("routers.common_start.cmd_language", AsyncMock()) as mock_lang,
         patch("routers.common_start.ensure_provisioned", AsyncMock()) as mock_provision,
     ):
         await dp.feed_update(
             router_app_context.bot, create_message_update(user_id, "/start")
         )
 
-    # Verify registration called
+    # Verify registration called, with the language picked from Telegram
     setup_common_start_mocks.register_uc.execute.assert_called_once()
+    register_kwargs = setup_common_start_mocks.register_uc.execute.await_args.kwargs
+    assert register_kwargs["language"] == "en"
     # Verify encryption called (once for secret, once for seed)
     assert setup_common_start_mocks.ctx.encryption_service.encrypt.call_count == 2
     # Verify the freshly registered wallet was provisioned on-chain
     mock_provision.assert_awaited_once()
     provision_kwargs = mock_provision.await_args.kwargs
     assert provision_kwargs["user_id"] == user_id
-    assert provision_kwargs["public_key"].startswith("G")
+    assert provision_kwargs["public_key"] == register_kwargs["public_key"]
     assert provision_kwargs["secret_key"].startswith("S")
     # Freshly generated key cannot exist on-chain: no existence probe under lock.
     assert provision_kwargs["account_exists"] is False
-    # Verify language selection triggered
-    mock_lang.assert_called_once()
+    # Provisioning itself must not talk to the notifier
+    assert "notification_service" not in provision_kwargs
+
+    # The main screen replaced the language picker
+    all_texts = get_all_texts(mock_telegram)
+    assert "your_balance" in all_texts
+    assert "Choose language" not in all_texts
+
+    # Subscribed exactly once, and only with the main screen already on top
+    subscribe.assert_awaited_once_with(register_kwargs["public_key"])
+    assert len(screens_when_subscribed) == 1
+    assert "your_balance" in screens_when_subscribed[0]
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "language_code, expected_language",
+    [
+        ("uk", "ua"),  # Telegram's code for Ukrainian; the bot ships ua.json
+        ("ru", "ru"),
+        ("pt-BR", "en"),  # language subtag only, unsupported → English
+        (None, "en"),
+    ],
+)
+async def test_cmd_start_new_user_takes_language_from_telegram_code(
+    mock_telegram,
+    router_app_context,
+    setup_common_start_mocks,
+    language_code,
+    expected_language,
+):
+    dp = router_app_context.dispatcher
+    dp.message.middleware(RouterTestMiddleware(router_app_context))
+    dp.include_router(start_router)
+
+    with (
+        patch("routers.common_start.check_user_lang", AsyncMock(return_value=None)),
+        patch("routers.common_start.ensure_provisioned", AsyncMock()),
+    ):
+        await dp.feed_update(
+            router_app_context.bot,
+            create_start_update_with_language(123, language_code),
+        )
+
+    register_kwargs = setup_common_start_mocks.register_uc.execute.await_args.kwargs
+    assert register_kwargs["language"] == expected_language
+
+
+@pytest.mark.asyncio
+async def test_cmd_start_new_user_legacy_row_without_language_stores_picked_language(
+    mock_telegram, router_app_context, setup_common_start_mocks
+):
+    """A user row without language is not a new user.
+
+    RegisterUser leaves the existing row untouched, so /start must store the
+    picked language itself; otherwise every /start lands in this branch again
+    and the user is never subscribed or shown a language.
+    """
+    setup_common_start_mocks.user_repo.update_lang = AsyncMock()
+
+    dp = router_app_context.dispatcher
+    dp.message.middleware(RouterTestMiddleware(router_app_context))
+    dp.include_router(start_router)
+
+    with (
+        patch("routers.common_start.check_user_lang", AsyncMock(return_value=None)),
+        patch("routers.common_start.check_user_id", AsyncMock(return_value=True)),
+        patch("routers.common_start.ensure_provisioned", AsyncMock()) as mock_provision,
+    ):
+        await dp.feed_update(
+            router_app_context.bot, create_start_update_with_language(123, "ru")
+        )
+
+    setup_common_start_mocks.user_repo.update_lang.assert_awaited_once_with(123, "ru")
+    # Never fund a throwaway account for an existing wallet
+    mock_provision.assert_not_awaited()
+    setup_common_start_mocks.ctx.notification_service.subscribe.assert_not_awaited()
+    assert "your_balance" in get_all_texts(mock_telegram)
+
+
+class _NoUserDbPool:
+    """`LocalizationService` reads a user's language from the DB once. On the
+    first /start the user has no row yet, which the service treats as `en`."""
+
+    @asynccontextmanager
+    async def get_session(self):
+        result = MagicMock()
+        result.scalar_one_or_none.return_value = None
+        session = MagicMock()
+        session.execute = AsyncMock(return_value=result)
+        yield session
+
+
+@pytest.mark.asyncio
+async def test_cmd_start_new_user_first_screen_uses_picked_language(
+    mock_telegram, router_app_context, setup_common_start_mocks
+):
+    """A new user is not in the DB yet: the localization middleware caches `en`
+    before the handler runs and `DbSessionMiddleware` pins it in the FSM for
+    every following update. The language picked from `language_code` must reach
+    both, otherwise the main screen and the whole session stay in English.
+    """
+    real_l10n = LocalizationService(db_pool=_NoUserDbPool())
+    langs_path = os.path.join(os.path.dirname(__file__), "..", "..", "langs")
+    await real_l10n.load_languages(langs_path)
+    router_app_context.localization_service = real_l10n
+
+    dp = router_app_context.dispatcher
+    # Same outer middleware as in start.py: caches "en" before the handler runs
+    dp.message.middleware(LocalizationMiddleware(real_l10n))
+    dp.message.middleware(RouterTestMiddleware(router_app_context))
+    dp.include_router(start_router)
+
+    # What DbSessionMiddleware leaves in the FSM before the handler runs
+    state_key = StorageKey(bot_id=router_app_context.bot.id, chat_id=123, user_id=123)
+    await dp.storage.update_data(state_key, {"user_lang": "en"})
+
+    with (
+        patch("routers.common_start.check_user_lang", AsyncMock(return_value=None)),
+        patch("routers.common_start.ensure_provisioned", AsyncMock()),
+    ):
+        await dp.feed_update(
+            router_app_context.bot, create_start_update_with_language(123, "ru")
+        )
+
+    # The very first screen is already in the picked language
+    all_texts = get_all_texts(mock_telegram)
+    assert real_l10n.lang_dict["ru"]["your_balance"] in all_texts
+    # Both places the next update reads the language from hold it too
+    assert real_l10n.get_user_language(123) == "ru"
+    assert (await dp.storage.get_data(state_key))["user_lang"] == "ru"
 
 
 @pytest.mark.asyncio
@@ -208,12 +392,8 @@ async def test_cmd_start_new_user_warns_when_provisioning_fails(
         WalletProvisioningError,
     )
 
-    # Real cmd_language runs below: the error must be a separate message, not a
-    # tracked UI message that the language screen immediately overwrites.
-    fake_l10n = MagicMock()
-    fake_l10n.lang_dict = {"en": {"1_lang": "English"}}
-    fake_l10n.get_text.side_effect = lambda user_id, key, params=(): key
-    setup_common_start_mocks.ctx.localization_service = fake_l10n
+    # The real main screen renders below: the error must be a separate message,
+    # not a tracked UI message that the main screen immediately overwrites.
 
     dp = router_app_context.dispatcher
     dp.message.middleware(RouterTestMiddleware(router_app_context))
@@ -242,7 +422,9 @@ async def test_cmd_start_new_user_warns_when_provisioning_fails(
 
     all_texts = get_all_texts(mock_telegram)
     assert "wallet_create_error" in all_texts
-    assert "Choose language" in all_texts
+    assert "Choose language" not in all_texts
+    # The user still gets a screen with buttons instead of a dead end.
+    assert "your_balance" in all_texts
 
     # The warning must survive as its own sent message, not as an edited screen.
     error_messages = [
@@ -252,6 +434,9 @@ async def test_cmd_start_new_user_warns_when_provisioning_fails(
     ]
     assert error_messages, "wallet_create_error was never sent"
     assert all(record["method"] == "sendMessage" for record in error_messages)
+
+    # A DB-only wallet is never subscribed to the notifier.
+    setup_common_start_mocks.ctx.notification_service.subscribe.assert_not_awaited()
 
     # Operator is alerted with the failing step
     admin_messages = [
@@ -298,6 +483,11 @@ async def test_cmd_start_existing_free_wallet_retries_missing_account(
         == "GDLTH4KKMA4R2JGKA7XKI5DLHJBUT42D5RHVK6SS6YHZZLHVLCWJAYXI"
     )
     assert mock_provision.await_args.kwargs["secret_key"] == "SECRET"
+    # The repaired wallet is subscribed to the notifier, after the main screen.
+    subscribe = setup_common_start_mocks.ctx.notification_service.subscribe
+    subscribe.assert_awaited_once_with(
+        "GDLTH4KKMA4R2JGKA7XKI5DLHJBUT42D5RHVK6SS6YHZZLHVLCWJAYXI"
+    )
 
 
 @pytest.mark.asyncio
@@ -348,6 +538,11 @@ async def test_cmd_start_existing_free_wallet_retries_missing_trustlines(
     # MTL trustline is already present and must not be resubmitted.
     assert "MTL" not in passed_codes
     assert len(passed_codes) == 3
+    # The repaired wallet is subscribed to the notifier, after the main screen.
+    subscribe = setup_common_start_mocks.ctx.notification_service.subscribe
+    subscribe.assert_awaited_once_with(
+        "GDLTH4KKMA4R2JGKA7XKI5DLHJBUT42D5RHVK6SS6YHZZLHVLCWJAYXI"
+    )
 
 
 @pytest.mark.asyncio
@@ -380,6 +575,8 @@ async def test_cmd_start_retry_skips_provisioning_when_secret_decrypt_fails(
 
     mock_provision.assert_not_awaited()
     mock_balance.assert_awaited_once()
+    # An undecryptable wallet was never activated: nothing to subscribe.
+    setup_common_start_mocks.ctx.notification_service.subscribe.assert_not_awaited()
 
 
 @pytest.mark.asyncio
@@ -408,7 +605,6 @@ async def test_cmd_start_new_user_releases_db_connection_before_provisioning(
 
     with (
         patch("routers.common_start.check_user_lang", AsyncMock(return_value=None)),
-        patch("routers.common_start.cmd_language", AsyncMock()),
         patch("routers.common_start.new_wallet_lock", mock_lock),
         patch(
             "routers.common_start.ensure_provisioned",
@@ -420,8 +616,9 @@ async def test_cmd_start_new_user_releases_db_connection_before_provisioning(
         )
 
     # Registration commit, master wallet read commit, then lock and provisioning
-    # with no DB access of its own.
-    assert events == ["commit", "commit", "lock", "provision"]
+    # with no DB access of its own. Later commits (main screen, username sync)
+    # may follow.
+    assert events[:4] == ["commit", "commit", "lock", "provision"]
     assert mock_provision.await_args.kwargs["master_wallet"] == MasterWallet(
         public_key=setup_common_start_mocks.wallet.public_key,
         secret="MASTER_SECRET",
@@ -559,6 +756,8 @@ async def test_cmd_start_existing_free_wallet_with_trustlines_is_not_reprovision
         )
 
     mock_provision.assert_not_awaited()
+    # Nothing was activated on-chain: no notifier subscription.
+    setup_common_start_mocks.ctx.notification_service.subscribe.assert_not_awaited()
 
 
 @pytest.mark.asyncio
@@ -634,6 +833,8 @@ async def test_cmd_start_retry_failure_does_not_block_balance_screen(
         )
 
     mock_balance.assert_awaited_once()
+    # A failed repair activated nothing: no notifier subscription.
+    setup_common_start_mocks.ctx.notification_service.subscribe.assert_not_awaited()
 
 
 @pytest.mark.asyncio

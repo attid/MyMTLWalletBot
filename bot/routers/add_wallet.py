@@ -18,6 +18,7 @@ from infrastructure.services.app_context import AppContext
 from infrastructure.services.free_wallet_provisioning import (
     ensure_provisioned,
     load_master_wallet,
+    subscribe_to_notifier,
 )
 
 
@@ -276,7 +277,6 @@ async def cq_add_new_key(
             await ensure_provisioned(
                 stellar_service=app_context.stellar_service,
                 master_wallet=master_wallet,
-                notification_service=app_context.notification_service,
                 user_id=callback.from_user.id,
                 public_key=kp.public_key,
                 secret_key=kp.secret,
@@ -293,6 +293,15 @@ async def cq_add_new_key(
         )
         with suppress(TelegramBadRequest):
             await callback.answer()
+
+        # The success screen is rendered: only now let the notifier report the
+        # wallet's own setup transactions, otherwise they land on top of it.
+        create_step = "subscribe_notifier"
+        await subscribe_to_notifier(
+            notification_service=app_context.notification_service,
+            user_id=callback.from_user.id,
+            public_key=public_key,
+        )
         create_step = "run_fsm_after_send"
         data = await state.get_data()
         fsm_after_send = data.get("fsm_after_send")
