@@ -74,9 +74,17 @@ an index. Detailed rules live in `docs/`.
 8. The commit that closes a task must be the one that stages the plan move to
    `docs/exec-plans/completed/`: never commit the last `[x]` while the plan
    still sits in `active/`. Do not include a "push" item in plans — pushing is
-   the owner's exclusive action and stays outside plan scope.
+   the owner's exclusive action and stays outside plan scope. Never offer a
+   push either: not in plans, questions, variants, or suggested next steps.
 
 ## Push And Image Rollout
+- **Never offer a push.** Do not suggest, ask about, or mention pushing — not
+  in a question, not inside the wording of a choice, not as a next step. The
+  owner reads only the sentence he answers: "вариант Б: правка, коммит, пуш"
+  reads as "правка", so the push is not ordered. The owner writes "пуш"
+  himself — that alone is the trigger.
+- Offering a commit is allowed: when a large task is split into small ones,
+  offer a commit after each small part. A push is never part of that offer.
 - Pushing is the owner's action; do it only on an explicit request ("пуш").
   Push once, then verify the result.
 - After a push, the owner waits for the Docker image, not for the commit. Wait

@@ -40,6 +40,9 @@ call `await session.commit()` in the same `async with` block.
   `docs/exec-plans/completed/` (`just finish-task <plan-file>`); do not commit
   a plan with all-Change-Plan items checked while it still sits in `active/`,
   and never add a "push" item to a plan (pushing is the owner's action).
+- Never offer a push — not in questions, variants, or next steps. The owner
+  writes "пуш" himself. Offering a commit is fine: split large tasks into
+  small ones and offer a commit after each.
 
 ## Static Analysis Scope
 
