@@ -274,6 +274,19 @@ class TestStellarCheckXdrFreeAccountSoroban:
             )
 
     @pytest.mark.asyncio
+    async def test_create_contract_v2_host_function_parses_and_stays_denied(self):
+        # Host function type 3 (CreateContractV2) is unknown to stellar-sdk 11:
+        # the envelope failed to parse and the user got a generic bad_xdr.
+        xdr = _read_fixture("tx8_deny_create_contract_v2.xdr")
+        assert await stellar_check_xdr(xdr) == xdr
+        with pytest.raises(FreeWalletPolicyError):
+            await stellar_check_xdr(
+                xdr,
+                for_free_account=True,
+                free_wallet_public_key=G_DELETE,
+            )
+
+    @pytest.mark.asyncio
     async def test_paid_account_allows_all(self):
         # Same fixtures that get denied under free_account should pass for paid
         for name in (

@@ -9,7 +9,11 @@ from aiogram.filters.callback_data import CallbackData
 from aiogram.fsm.context import FSMContext
 from loguru import logger
 from sqlalchemy.ext.asyncio import AsyncSession
-from stellar_sdk.exceptions import BadRequestError, BaseHorizonError
+from stellar_sdk.exceptions import (
+    BadRequestError,
+    BaseHorizonError,
+    ConnectionError as HorizonConnectionError,
+)
 from aiogram.exceptions import TelegramBadRequest
 from sulguk import SULGUK_PARSE_MODE  # type: ignore[import-untyped]
 import inspect
@@ -693,7 +697,7 @@ async def sign_xdr(session: AsyncSession, state, user_id, *, app_context: AppCon
             app_context=app_context,
         )
         await state.update_data(try_sent_xdr=None)
-    except TimeoutError as ex:
+    except (TimeoutError, HorizonConnectionError) as ex:
         logger.info(["TimeoutError", ex, current_state])
         await cmd_info_message(
             session, user_id, "timeout error =( ", app_context=app_context

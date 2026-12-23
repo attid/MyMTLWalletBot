@@ -44,9 +44,9 @@ def _decode_sc_symbol(symbol) -> str:
 
 def _decode_contract_address(address) -> str:
     try:
-        return StrKey.encode_contract(address.contract_id.hash)
+        return StrKey.encode_contract(address.contract_id.contract_id.hash)
     except Exception:
-        return address.contract_id.hash.hex()
+        return address.contract_id.contract_id.hash.hex()
 
 
 def _decode_sc_string(sc_string) -> str:
@@ -67,7 +67,7 @@ def _decode_address_arg(val) -> Optional[str]:
         ed = addr.account_id.account_id.ed25519.uint256
         return StrKey.encode_ed25519_public_key(ed)
     if addr.type.value == 1 and addr.contract_id is not None:
-        return StrKey.encode_contract(addr.contract_id.hash)
+        return StrKey.encode_contract(addr.contract_id.contract_id.hash)
     return None
 
 

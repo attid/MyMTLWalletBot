@@ -20,6 +20,7 @@ from infrastructure.services.signing_facade import (
     SignatureRequest,
 )
 from other import faststream_tools
+from stellar_sdk.exceptions import ConnectionError as HorizonConnectionError
 from other.stellar_tools import FreeWalletPolicyError
 from tests.conftest import (
     RouterTestMiddleware,
@@ -782,3 +783,53 @@ async def test_cmd_password_set2_commits_password_change(
         )
 
     session.commit.assert_awaited_once()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "send_error",
+    [
+        TimeoutError("request timed out"),
+        HorizonConnectionError("Request timeout"),
+    ],
+    ids=["asyncio-timeout", "sdk-connection-error"],
+)
+async def test_sign_and_send_unreachable_horizon_shows_timeout_message(
+    mock_telegram, router_app_context, setup_sign_mocks, send_error
+):
+    """A Horizon timeout must stay on the timeout branch, not "wrong password".
+
+    stellar-sdk 17 raises its own ``ConnectionError`` for a request that times
+    out; older versions let ``asyncio.TimeoutError`` through.
+    """
+    dp = router_app_context.dispatcher
+    dp.message.middleware(RouterTestMiddleware(router_app_context))
+    dp.callback_query.middleware(RouterTestMiddleware(router_app_context))
+    dp.include_router(sign_router)
+    router_app_context.notification_coordinator = MagicMock(complete_flow=AsyncMock())
+
+    user_id = 123
+    bot = router_app_context.bot
+    state_key = StorageKey(bot_id=bot.id, chat_id=user_id, user_id=user_id)
+    setup_sign_mocks.m_send.side_effect = send_error
+
+    await dp.feed_update(bot, create_callback_update(user_id, "Sign"))
+    await dp.storage.update_data(state_key, {"user_lang": "en"})
+    await dp.feed_update(bot, create_message_update(user_id, "AAAAAgAAAAA="))
+    await dp.feed_update(bot, create_callback_update(user_id, "Yes_send_xdr"))
+    assert await dp.storage.get_state(state_key) == PinState.sign_and_send
+    mock_telegram.clear()
+
+    await dp.storage.update_data(state_key, {"pin": "123"})
+    await dp.feed_update(
+        bot, create_callback_update(user_id, PinCallbackData(action="4").pack())
+    )
+
+    setup_sign_mocks.m_send.assert_called_once_with("SIGNED_XDR")
+    texts = [
+        r["data"]["text"]
+        for r in mock_telegram
+        if r["method"] in ("sendMessage", "editMessageText")
+    ]
+    assert texts[-1] == "timeout error =( "
+    assert not any("bad_password" in text for text in texts)

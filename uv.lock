@@ -1398,7 +1398,7 @@ requires-dist = [
     { name = "sqlalchemy", specifier = "~=2.0.35" },
     { name = "sqlalchemy-firebird", specifier = "==2.0.2" },
     { name = "sqlalchemy-firebird-async", extras = ["firebird-driver"], specifier = ">=0.2.1" },
-    { name = "stellar-sdk", specifier = "~=11.1.0" },
+    { name = "stellar-sdk", specifier = "~=17.1.0" },
     { name = "sulguk", specifier = "~=0.8.0" },
     { name = "tonutils", specifier = ">=0.5.6" },
     { name = "tronpy", specifier = "~=0.5.0" },
@@ -2463,7 +2463,7 @@ wheels = [
 
 [[package]]
 name = "stellar-sdk"
-version = "11.1.0"
+version = "17.1.0"
 source = { registry = "https://pypi.org/simple" }
 dependencies = [
     { name = "mnemonic" },
@@ -2471,12 +2471,12 @@ dependencies = [
     { name = "pynacl" },
     { name = "requests" },
     { name = "requests-sse" },
-    { name = "toml" },
+    { name = "typing-extensions" },
     { name = "xdrlib3" },
 ]
-sdist = { url = "https://files.pythonhosted.org/packages/55/48/55fa1d1e36187e4e08b01bad2f85c99931127446c4d0ae33cf4edf969b71/stellar_sdk-11.1.0.tar.gz", hash = "sha256:3469f5a5146074e274ddaea338502511fe29448c21108337e71bf91167e4f1ee", size = 286999, upload-time = "2024-09-18T01:59:28.538Z" }
+sdist = { url = "https://files.pythonhosted.org/packages/f2/fe/0f95914020c016a3537e39c973e02c18bb5f0a2d53f7d2cec3714b65695c/stellar_sdk-17.1.0.tar.gz", hash = "sha256:26e55ab00cd0e27cf891a751542b70965c7473b281c3039254be09b7144821a4", size = 433672, upload-time = "2026-12-22T10:00:34.799Z" }
 wheels = [
-    { url = "https://files.pythonhosted.org/packages/ca/13/c24adea61be71a16bd801387b55af5941d65f8ddc75341a390c28326a09c/stellar_sdk-11.1.0-py3-none-any.whl", hash = "sha256:c8559e1881a4151d31e0a8ee3635cfde5b4f36109546f4710962bf6a1197078a", size = 693195, upload-time = "2024-09-18T01:59:26.147Z" },
+    { url = "https://files.pythonhosted.org/packages/c8/0f/306b060cccc4c689d9de4fcedc50e2c27d31826f066701e2286d13446107/stellar_sdk-17.1.0-py3-none-any.whl", hash = "sha256:bb3d04110f5ac79778d435df14ce80d5a20a59c20a58ad11bf22015357c09e19", size = 1000617, upload-time = "2026-12-22T10:00:33.439Z" },
 ]
 
 [[package]]
@@ -2502,15 +2502,6 @@ dependencies = [
 sdist = { url = "https://files.pythonhosted.org/packages/8b/02/ef62dec9e4f804189c44df23f0b86897c738d38e9c48282fcd410308632f/testcontainers-4.14.1.tar.gz", hash = "sha256:316f1bb178d829c003acd650233e3ff3c59a833a08d8661c074f58a4fbd42a64", size = 80148, upload-time = "2026-01-31T23:13:46.915Z" }
 wheels = [
     { url = "https://files.pythonhosted.org/packages/c8/31/5e7b23f9e43ff7fd46d243808d70c5e8daf3bc08ecf5a7fb84d5e38f7603/testcontainers-4.14.1-py3-none-any.whl", hash = "sha256:03dfef4797b31c82e7b762a454b6afec61a2a512ad54af47ab41e4fa5415f891", size = 125640, upload-time = "2026-01-31T23:13:45.464Z" },
-]
-
-[[package]]
-name = "toml"
-version = "0.10.2"
-source = { registry = "https://pypi.org/simple" }
-sdist = { url = "https://files.pythonhosted.org/packages/be/ba/1f744cdc819428fc6b5084ec34d9b30660f6f9daaf70eead706e3203ec3c/toml-0.10.2.tar.gz", hash = "sha256:b3bda1d108d5dd99f4a20d24d9c348e91c4db7ab1b749200bded2f839ccbe68f", size = 22253, upload-time = "2020-11-01T01:40:22.204Z" }
-wheels = [
-    { url = "https://files.pythonhosted.org/packages/44/6f/7120676b6d73228c96e17f1f794d8ab046fc910d781c8d151120c3f1569e/toml-0.10.2-py2.py3-none-any.whl", hash = "sha256:806143ae5bfb6a3c6e736a764057db0e6a0e05e338b5630894a5f779cabb4f9b", size = 16588, upload-time = "2020-11-01T01:40:20.672Z" },
 ]
 
 [[package]]
