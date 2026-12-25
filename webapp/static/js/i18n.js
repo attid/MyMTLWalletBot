@@ -75,6 +75,11 @@
             "sign.biometric_cancelled": "Биометрия отменена",
             "sign.biometric_error": "Ошибка биометрии",
             "sign.unknown_protection": "Неизвестный тип защиты ключа",
+            "sign.btn_sign_once": "Подписать разово",
+            "sign.sign_once_title": "Разовое подписание",
+            "sign.sign_once_hint": "Ключ используется только для этой транзакции и не сохраняется на устройстве",
+            "sign.sign_once_invalid_key": "Неверный секретный ключ",
+            "sign.sign_once_address_mismatch": "Адрес ключа ({address}) не совпадает с кошельком транзакции. Убедитесь, что это ключ подписанта этого кошелька.",
 
             "import.page_title": "Добавить ключ",
             "import.card_title": "Добавить ключ",
@@ -203,6 +208,11 @@
             "sign.biometric_cancelled": "Biometrics cancelled",
             "sign.biometric_error": "Biometric error",
             "sign.unknown_protection": "Unknown key protection type",
+            "sign.btn_sign_once": "Sign once",
+            "sign.sign_once_title": "Sign once",
+            "sign.sign_once_hint": "The key is used only for this transaction and is not saved on this device",
+            "sign.sign_once_invalid_key": "Invalid secret key",
+            "sign.sign_once_address_mismatch": "Key address ({address}) does not match the transaction wallet. Make sure this key is a signer for this wallet.",
 
             "import.page_title": "Add key",
             "import.card_title": "Add key",

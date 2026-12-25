@@ -47,6 +47,9 @@
         <button class="btn btn-primary" data-i18n="sign.btn_add_new_key" onclick="goToImport()">
             Add new key
         </button>
+        <button class="btn btn-secondary" id="btn-sign-once-selector" data-i18n="sign.btn_sign_once" onclick="openSignOnce()">
+            Sign once
+        </button>
         <button class="btn btn-secondary" data-i18n="sign.btn_show_xdr" onclick="showXdr()">
             Show XDR
         </button>
@@ -57,6 +60,9 @@
         <p class="hint" data-i18n="sign.no_key_hint">No key found on this device</p>
         <button class="btn btn-primary" id="btn-import" data-i18n="sign.btn_add_key" onclick="goToImport()">
             Add key
+        </button>
+        <button class="btn btn-secondary" id="btn-sign-once" data-i18n="sign.btn_sign_once" onclick="openSignOnce()">
+            Sign once
         </button>
         <button class="btn btn-secondary" id="btn-show-xdr" data-i18n="sign.btn_show_xdr" onclick="showXdr()">
             Show XDR
@@ -102,6 +108,36 @@
     </div>
 </div>
 
+<!-- One-time signing prompt: the key is used in memory only and never stored -->
+<div id="sign-once-prompt" class="password-prompt hidden">
+    <div class="password-prompt-content">
+        <h3 data-i18n="sign.sign_once_title">Sign once</h3>
+        <p class="hint" data-i18n="sign.sign_once_hint">The key is used only for this transaction and is not saved on this device</p>
+        <div class="form-group">
+            <input
+                type="password"
+                id="sign-once-key-input"
+                class="input"
+                placeholder="SXXXX..."
+                autocomplete="off"
+                autocapitalize="characters"
+                onkeydown="if(event.key==='Enter') submitSignOnce()"
+                oninput="onSignOnceKeyInput(this)"
+            >
+            <button type="button" class="btn-toggle-visibility" onclick="toggleSignOnceKeyVisibility()">
+                <span id="sign-once-visibility-icon">&#128065;</span>
+            </button>
+        </div>
+        <div id="sign-once-warning" class="layout-warning hidden"></div>
+        <button class="btn btn-primary" id="btn-submit-sign-once" data-i18n="common.confirm" onclick="submitSignOnce()">
+            Confirm
+        </button>
+        <button class="btn btn-secondary" data-i18n="common.cancel" onclick="cancelSignOnce()">
+            Cancel
+        </button>
+    </div>
+</div>
+
 <div class="card hidden" id="success-card">
     <div class="icon success-icon">&#10003;</div>
     <h2 data-i18n="sign.success_title">Transaction signed</h2>
@@ -135,6 +171,8 @@ document.addEventListener("keydown", (event) => {
     if (event.key !== "Enter") return;
     const passwordPrompt = document.getElementById("password-prompt");
     if (passwordPrompt && !passwordPrompt.classList.contains("hidden")) return;
+    const signOncePrompt = document.getElementById("sign-once-prompt");
+    if (signOncePrompt && !signOncePrompt.classList.contains("hidden")) return;
     const signSection = document.getElementById("sign-section");
     if (!signSection || signSection.classList.contains("hidden")) return;
     const btn = document.getElementById("btn-sign");
@@ -337,7 +375,7 @@ async function submitPassword() {
     }
 }
 
-async function doSign(secretKey, signerAddress) {
+async function doSign(secretKey, signerAddress, { persistMapping = true } = {}) {
     const btn = document.getElementById("btn-sign");
 
     try {
@@ -365,8 +403,10 @@ async function doSign(secretKey, signerAddress) {
             throw new Error(error.detail || t("sign.send_error"));
         }
 
-        // Save wallet → signer mapping for future transactions
-        CryptoStorage.setWalletSigner(txData.wallet_address, signerAddress);
+        // Save wallet → signer mapping for future transactions (skipped for one-time signing)
+        if (persistMapping) {
+            CryptoStorage.setWalletSigner(txData.wallet_address, signerAddress);
+        }
 
         // Show success
         hideElement("tx-card");
@@ -377,16 +417,97 @@ async function doSign(secretKey, signerAddress) {
             tg.close();
         }, 2000);
 
+        return true;
+
     } catch (error) {
         showToast(error.message, "error");
         btn.disabled = false;
         btn.textContent = t("sign.btn_sign");
+        return false;
     }
 }
 
 function goToImport() {
     const lang = window.__LANG || "en";
     window.location.href = `/import?address=${txData.wallet_address}&return_tx=${TX_ID}&lang=${lang}`;
+}
+
+// --- One-time signing: the secret key is used in memory only and never stored ---
+function openSignOnce() {
+    const input = document.getElementById("sign-once-key-input");
+    input.value = "";
+    input.type = "password";
+    document.getElementById("sign-once-visibility-icon").innerHTML = "&#128065;";
+    hideElement("sign-once-warning");
+    showElement("sign-once-prompt");
+    input.focus();
+}
+
+function cancelSignOnce() {
+    document.getElementById("sign-once-key-input").value = "";
+    hideElement("sign-once-prompt");
+}
+
+function toggleSignOnceKeyVisibility() {
+    const input = document.getElementById("sign-once-key-input");
+    const icon = document.getElementById("sign-once-visibility-icon");
+
+    if (input.type === "password") {
+        input.type = "text";
+        icon.innerHTML = "&#128064;"; // closed eye
+    } else {
+        input.type = "password";
+        icon.innerHTML = "&#128065;"; // open eye
+    }
+}
+
+function derivePublicKey(secretKey) {
+    if (!secretKey) return null;
+    try {
+        return StellarSdk.Keypair.fromSecret(secretKey).publicKey();
+    } catch (e) {
+        return null;
+    }
+}
+
+// Uppercase the pasted key and warn (without blocking) when its address
+// differs from the transaction wallet: the user decides whether to proceed.
+function onSignOnceKeyInput(input) {
+    input.value = input.value.toUpperCase();
+    const publicKey = derivePublicKey(input.value.trim());
+    const warning = document.getElementById("sign-once-warning");
+    if (publicKey && publicKey !== txData.wallet_address) {
+        warning.textContent = t("sign.sign_once_address_mismatch", { address: formatAddress(publicKey) });
+        showElement("sign-once-warning");
+    } else {
+        hideElement("sign-once-warning");
+    }
+}
+
+async function submitSignOnce() {
+    const input = document.getElementById("sign-once-key-input");
+    const submitBtn = document.getElementById("btn-submit-sign-once");
+    const secretKey = input.value.trim();
+
+    const publicKey = derivePublicKey(secretKey);
+    if (!secretKey.startsWith("S") || secretKey.length !== 56 || !publicKey) {
+        showToast(t("sign.sign_once_invalid_key"), "error");
+        return;
+    }
+
+    submitBtn.disabled = true;
+    submitBtn.textContent = t("sign.btn_sign_in_progress");
+
+    const signed = await doSign(secretKey, publicKey, { persistMapping: false });
+
+    // Drop the key from the DOM regardless of the outcome
+    input.value = "";
+    submitBtn.disabled = false;
+    submitBtn.textContent = t("common.confirm");
+
+    if (signed) {
+        hideElement("sign-once-prompt");
+    }
 }
 
 function showXdr() {
