@@ -1,3 +1,4 @@
+import { seal } from "./src/lib/vault";
 import { test, expect } from "@playwright/test";
 import { key, payment } from "./src/lib/domain";
 test("offline payment and recovery", async ({ page, context, browser }) => {
@@ -59,6 +60,23 @@ test("offline payment and recovery", async ({ page, context, browser }) => {
   const download = page.waitForEvent("download");
   await page.getByText("Скачать копию").click();
   const path = await (await download).path();
+  await page.getByLabel("Файл копии").setInputFiles({
+    name: "another.json",
+    mimeType: "application/json",
+    buffer: Buffer.from(await seal(key(), pass + "2", "backup")),
+  });
+  await page.getByLabel("Пароль копии").fill(pass + "2");
+  await page.getByText("Проверить файл").click();
+  await expect(page.getByRole("status")).toContainText("другому кошельку");
+  await page.getByLabel("Файл копии").setInputFiles(path);
+  await page.getByLabel("Пароль копии").fill(pass + "wrong");
+  await page.getByText("Проверить файл").click();
+  await expect(page.getByRole("status")).toContainText("Неверный пароль копии");
+  await page.getByLabel("Пароль копии").fill(pass + "2");
+  await page.getByText("Проверить файл").click();
+  await expect(
+    page.getByText("✓ Копия проверена", { exact: true }),
+  ).toBeVisible();
   await context.setOffline(false);
   await page.getByText("Кошельки", { exact: true }).click();
   await page.getByText("Перевод", { exact: true }).click();
@@ -200,4 +218,97 @@ test("asset selection, history and decoded review", async ({ page }) => {
   await expect(page.locator("bdi")).toContainText("тест");
   await click("Подтвердить и подписать");
   await expect(page.getByLabel("Подписанный XDR")).not.toHaveValue("");
+});
+test("local access lifecycle and deletion guards", async ({ page }) => {
+  await page.clock.install();
+  await page.goto("/");
+  const click = (name: string) =>
+    page.getByRole("button", { name, exact: true }).click();
+  const old = "initial local password",
+    next = "updated local password";
+  const password = page.getByLabel(/Локальный пароль/);
+  await password.fill(old);
+  await click("Создать кошелёк");
+  await password.fill(old);
+  await click("Открыть");
+  await click("Сделать копию");
+  await page.getByLabel(/Отдельный пароль/).fill(old);
+  await click("Скачать копию");
+  await expect(page.getByRole("status")).toContainText("должен отличаться");
+  await click("Настройки");
+  await page.getByLabel(/Автоблокировка/).selectOption("30");
+  await page.clock.fastForward(31000);
+  await expect(password).toBeVisible();
+  await password.fill(old);
+  await click("Открыть");
+  await click("Настройки");
+  await click("Сменить пароль");
+  await page.getByLabel("Текущий пароль").fill(old + "!");
+  await page.getByLabel("Новый пароль").fill(next);
+  await page.getByLabel("Повторите пароль").fill(next);
+  await click("Сохранить пароль");
+  await expect(page.getByRole("status")).toContainText("Неверный локальный");
+  await page.getByLabel("Текущий пароль").fill(old);
+  await click("Сохранить пароль");
+  await expect(password).toBeVisible();
+  await password.fill(old);
+  await click("Открыть");
+  await expect(page.getByRole("status")).toContainText("Не удалось");
+  await password.fill(next);
+  await click("Открыть");
+  await click("Настройки");
+  await expect(page.getByLabel(/Автоблокировка/)).toHaveValue("30");
+  await click("Удалить с устройства");
+  await expect(page.getByText("Подтвердить удаление")).toBeDisabled();
+  await page.getByLabel("Введите УДАЛИТЬ").fill("УДАЛИТЬ");
+  await page.getByLabel("Текущий пароль").fill(old);
+  await click("Подтвердить удаление");
+  await expect(page.getByRole("status")).toContainText("Неверный локальный");
+  await page.getByLabel("Текущий пароль").fill(next);
+  await click("Подтвердить удаление");
+  await expect(page.getByText("Ваш первый кошелёк")).toBeVisible();
+  expect(await page.evaluate(() => localStorage.length)).toBe(0);
+});
+test("simulated PRF enrollment, device unlock and removal", async ({
+  page,
+}) => {
+  await page.addInitScript(() => {
+    const prf = crypto.getRandomValues(new Uint8Array(32)).buffer;
+    Object.defineProperty(PublicKeyCredential, "getClientCapabilities", {
+      value: async () => ({
+        "extension:prf": true,
+        userVerifyingPlatformAuthenticator: true,
+      }),
+    });
+    Object.defineProperty(navigator, "credentials", {
+      value: {
+        create: async () => ({ rawId: new Uint8Array([1]).buffer }),
+        get: async () => ({
+          getClientExtensionResults: () => ({
+            prf: { results: { first: prf } },
+          }),
+        }),
+      },
+    });
+  });
+  await page.goto("/");
+  const click = (name: string) =>
+    page.getByRole("button", { name, exact: true }).click();
+  const password = page.getByLabel(/Локальный пароль/);
+  await password.fill("device-test-password");
+  await click("Создать кошелёк");
+  await password.fill("device-test-password");
+  await click("Открыть");
+  await click("Настройки");
+  await click("Настроить быстрый вход");
+  await expect(page.getByText("Быстрый вход настроен")).toBeVisible();
+  await click("Заблокировать");
+  await click("Войти с помощью устройства");
+  await click("Настройки");
+  await click("Отключить быстрый вход");
+  await click("Заблокировать");
+  await expect(page.getByText("Войти с помощью устройства")).toHaveCount(0);
+  await password.fill("device-test-password");
+  await click("Открыть");
+  await expect(page.getByText("Перевод", { exact: true })).toBeVisible();
 });

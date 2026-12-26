@@ -19,8 +19,87 @@ export function wallet() {
     localStorage.setItem(prefix + a, box);
     return a;
   }
+
+  const durations = [30, 120, 300, 900];
+  async function authorize(a: string, password: string) {
+    current(a);
+    const box = localStorage.getItem(prefix + a)!;
+    const k = await openBox(box, password, "local").catch(() => {
+      throw new PaymentError(
+        "Неверный локальный пароль или повреждено хранилище.",
+      );
+    });
+    check(k.publicKey() === a && box === localStorage.getItem(prefix + a));
+    current(a);
+    return box;
+  }
   return {
     lock,
+    durations,
+    timeout(a: string) {
+      const t = Number(localStorage.getItem("timeout/" + a));
+      return durations.includes(t) ? t : 120;
+    },
+    setTimeoutSeconds(a: string, t: number) {
+      current(a);
+      check(durations.includes(t));
+      localStorage.setItem("timeout/" + a, String(t));
+    },
+    verified: (a: string) => localStorage.getItem("verified/" + a),
+    async verify(a: string, file: File, pass: string) {
+      current(a);
+      if (!file || file.size >= 1024)
+        throw new PaymentError("Выберите файл копии MTL.");
+      const k = await openBox(await file.text(), pass, "backup").catch(() => {
+        throw new PaymentError("Неверный пароль копии или повреждённый файл.");
+      });
+      if (k.publicKey() !== a)
+        throw new PaymentError("Эта копия принадлежит другому кошельку.");
+      current(a);
+      localStorage.setItem("verified/" + a, new Date().toISOString());
+    },
+    async changePassword(a: string, old: string, next: string) {
+      const original = await authorize(a, old);
+      if (old === next || next.length < 12 || next.length > 256)
+        throw new PaymentError(
+          "Выберите другой пароль длиной от 12 до 256 символов.",
+        );
+      const replacement = await seal(current(a), next, "local");
+      const verified = await openBox(replacement, next, "local");
+      check(
+        verified.publicKey() === a &&
+          localStorage.getItem(prefix + a) === original,
+      );
+      current(a);
+      localStorage.setItem(prefix + a, replacement);
+      lock();
+    },
+    disableDevice(a: string) {
+      current(a);
+      localStorage.removeItem("device/" + a);
+    },
+    async remove(a: string, password: string, confirmation: string) {
+      check(confirmation === "УДАЛИТЬ");
+      if (localStorage.getItem(prefix + address(a)) !== "watch")
+        await authorize(a, password);
+      lock();
+      for (const field of [
+        "device/",
+        "verified/",
+        "timeout/",
+        "assets/",
+        "balance/",
+        "name/",
+        prefix,
+      ])
+        localStorage.removeItem(field + a);
+    },
+    affectsAccess(a: string, field: string | null) {
+      return (
+        field === null ||
+        [prefix, "device/", "timeout/"].some((p) => field === p + a)
+      );
+    },
     name: (a: string) =>
       localStorage.getItem("name/" + a) || "Кошелёк " + a.slice(-5),
     rename: (a: string, name: string) =>
@@ -53,7 +132,9 @@ export function wallet() {
       const k = file
         ? await openBox(await file.text(), recovery, "backup")
         : key(secret);
-      return add(k.publicKey(), await seal(k, password, "local"));
+      const a = await add(k.publicKey(), await seal(k, password, "local"));
+      if (file) localStorage.setItem("verified/" + a, new Date().toISOString());
+      return a;
     },
     async unlock(a: string, password?: string) {
       const token = ++generation;
@@ -70,10 +151,26 @@ export function wallet() {
     async enroll(a: string) {
       const { secret, id } = await prf(a);
       const box = await seal(current(a), secret, "prf");
+      current(a);
       localStorage.setItem("device/" + a, JSON.stringify({ id, box }));
     },
     async backup(a: string, recovery: string) {
+      if (recovery.length < 12 || recovery.length > 256)
+        throw new PaymentError(
+          "Пароль копии должен содержать от 12 до 256 символов.",
+        );
+      const same = await openBox(
+        localStorage.getItem(prefix + a)!,
+        recovery,
+        "local",
+      ).then(
+        () => true,
+        () => false,
+      );
+      if (same)
+        throw new PaymentError("Пароль копии должен отличаться от локального.");
       const box = await seal(current(a), recovery, "backup");
+      current(a);
       const link = document.createElement("a");
       link.href = URL.createObjectURL(new Blob([box]));
       link.download = "mtl-testnet.json";

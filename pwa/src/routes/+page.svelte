@@ -1,6 +1,7 @@
 <script lang="ts">
   import { onMount } from "svelte";
   import { wallet } from "../lib/wallet";
+  import Security from "../lib/Security.svelte";
   const w = wallet();
   let accounts = $state<string[]>([]),
     a = $state(""),
@@ -30,6 +31,39 @@
     cache = w.cached(a);
     assets = w.assets(a);
   }
+
+  let seconds = $state(120),
+    verified = $state<string | null>(null),
+    checking = $state(false),
+    deadline = 0;
+  function activity() {
+    if (!ready) return;
+    if (deadline && Date.now() >= deadline) {
+      lock();
+      return;
+    }
+    clearTimeout(timer);
+    deadline = Date.now() + seconds * 1000;
+    timer = setTimeout(lock, seconds * 1000);
+  }
+  $effect(() => {
+    if (ready && w.durations.includes(seconds)) activity();
+  });
+  async function removed() {
+    lock();
+    accounts = w.list();
+    a = "";
+    qr = cache = name = "";
+    records = [];
+    assets = [];
+    verified = null;
+    if (accounts.length) await select(accounts[0]);
+    else {
+      mode = "Создать";
+      navigate("Добавить");
+    }
+    status = "Кошелёк удалён из этого браузера.";
+  }
   let timer: ReturnType<typeof setTimeout>;
 
   let external = $state(false);
@@ -43,10 +77,12 @@
   const modes = ["Создать", "Импорт", "Из копии", "Наблюдение"];
   function navigate(next: string) {
     status = password = secret = recovery = "";
+    checking = false;
     files = undefined;
     screen = next;
   }
   function lock() {
+    deadline = 0;
     clearTimeout(timer);
     w.lock();
     ready = false;
@@ -77,6 +113,8 @@
     lock();
     accounts = w.list();
     a = id;
+    seconds = w.timeout(id);
+    verified = w.verified(id);
     name = w.name(id);
     enrolled = w.enrolled(id);
     watch = w.readonly(a);
@@ -87,18 +125,34 @@
     qr = await w.qr(a);
   }
   async function unlock(device = false) {
-    await w.unlock(a, device ? undefined : password);
+    try {
+      await w.unlock(a, device ? undefined : password);
+    } catch {
+      password = "";
+      throw new w.PaymentError(
+        device
+          ? "Быстрый вход не выполнен. Используйте локальный пароль."
+          : "Не удалось открыть кошелёк. Проверьте локальный пароль.",
+      );
+    }
     password = "";
     ready = true;
-    timer = setTimeout(lock, 120000);
   }
   onMount(() => {
+    const storage = (event: StorageEvent) => {
+      if (a && w.affectsAccess(a, event.key)) {
+        lock();
+        location.reload();
+      }
+    };
+    window.addEventListener("storage", storage);
     const changed = () => {
       updateAvailable = true;
     };
     const sw = navigator.serviceWorker;
     if (sw?.controller) sw.addEventListener("controllerchange", changed);
     const update = () => {
+      if (ready && Date.now() >= deadline) lock();
       if (!document.hidden)
         void sw
           ?.getRegistration()
@@ -116,6 +170,7 @@
       .then((v) => (device = v))
       .catch(() => (device = false));
     return () => {
+      window.removeEventListener("storage", storage);
       sw?.removeEventListener("controllerchange", changed);
       document.removeEventListener("visibilitychange", update);
       lock();
@@ -142,7 +197,9 @@
       recovery,
     );
     await select(id);
-    status = "Кошелёк добавлен. Откройте его, чтобы сохранить резервную копию.";
+    status = verified
+      ? "Кошелёк восстановлен. Копия проверена."
+      : "Кошелёк добавлен. Откройте его и нажмите «Сделать копию».";
   }
   function short(id: string) {
     return id.slice(0, 6) + "…" + id.slice(-6);
@@ -153,7 +210,12 @@
   <details><summary>{label} · {short(id)}</summary><code>{id}</code></details>
 {/snippet}
 
-<svelte:window onpagehide={lock} bind:online />
+<svelte:window
+  onpointerdown={activity}
+  onkeydown={activity}
+  onpagehide={lock}
+  bind:online
+/>
 <main>
   <header><b><i>M</i> MTL Wallet</b><strong>TESTNET</strong></header>
   <fieldset disabled={busy}>
@@ -345,9 +407,9 @@
           </section>{/if}
         {#if ready}
           <div class="backup">
-            <span>Резервная копия</span><button
-              onclick={() => navigate("Резервная копия")}
-            >
+            <span>
+              {verified ? "✓ Копия проверена" : "Копия не проверена"}
+            </span><button onclick={() => navigate("Резервная копия")}>
               Сделать копию
             </button>
           </div>
@@ -446,6 +508,21 @@
           {#if ready}<button onclick={() => navigate("Резервная копия")}>
               Резервная копия
             </button>{/if}
+          <Security
+            {w}
+            {a}
+            {watch}
+            {ready}
+            {run}
+            {removed}
+            {verified}
+            bind:seconds
+            bind:enrolled
+            lock={(message) => {
+              lock();
+              status = message;
+            }}
+          />
         </section>
       {:else if ready && screen === "Перевод"}<section>
           {#if !draft}
@@ -571,27 +648,75 @@
         </section>
       {:else if ready && screen === "Резервная копия"}<section>
           <h2>Резервная копия</h2>
-          <p>
-            Придумайте отдельный пароль для файла. Сохраните файл и пароль в
-            разных местах. Без пароля восстановить ключ из файла невозможно.
-          </p>
-          <label>
-            Отдельный пароль копии · от 12 символов<input
-              type="password"
-              bind:value={recovery}
-            />
-          </label>
-          <button
-            onclick={() =>
-              run(async () => {
-                await w.backup(a, recovery);
-                recovery = "";
-                status =
-                  "Проверьте файл mtl-testnet.json в загрузках. Храните пароль отдельно.";
-              })}
-          >
-            Скачать копию
-          </button>
+          {@render identity("Кошелёк", a)}
+          {#if verified}<p>
+              ✓ Копия проверена {new Date(verified).toLocaleString("ru")}. Не
+              удаляйте проверенный файл.
+            </p>{/if}
+          <nav>
+            <button
+              class={{ active: !checking }}
+              onclick={() => {
+                navigate("Резервная копия");
+              }}
+            >
+              1. Скачать
+            </button>
+            <button
+              class={{ active: checking }}
+              onclick={() => {
+                navigate("Резервная копия");
+                checking = true;
+              }}
+            >
+              2. Проверить
+            </button>
+          </nav>
+          {#if checking}
+            <p>
+              Выберите сохранённый файл и введите его пароль заново. Проверка
+              выполняется на устройстве и не заменяет кошелёк.
+            </p>
+            <label>Файл копии<input type="file" bind:files /></label>
+            <label>
+              Пароль копии<input type="password" bind:value={recovery} />
+            </label>
+            <button
+              disabled={!files?.length || !recovery}
+              onclick={() =>
+                run(async () => {
+                  await w.verify(a, files![0], recovery);
+                  verified = w.verified(a);
+                  navigate("Кошельки");
+                  status = "Копия проверена. Храните файл и пароль отдельно.";
+                })}
+            >
+              Проверить файл
+            </button>
+          {:else}
+            <p>
+              Придумайте отдельный пароль для файла. Сохраните файл и пароль в
+              разных местах. Без пароля восстановить ключ из файла невозможно.
+            </p>
+            <label>
+              Отдельный пароль копии · от 12 символов<input
+                type="password"
+                bind:value={recovery}
+              />
+            </label>
+            <button
+              onclick={() =>
+                run(async () => {
+                  await w.backup(a, recovery);
+                  if (!ready) return;
+                  checking = true;
+                  recovery = "";
+                  status =
+                    "Проверьте файл mtl-testnet.json в загрузках. Храните пароль отдельно.";
+                })}
+            >
+              Скачать копию
+            </button>{/if}
         </section>{/if}
       {#if !ready && !watch && screen !== "Получить"}
         <section>
@@ -599,6 +724,16 @@
             Локальный пароль<input type="password" bind:value={password} />
           </label>
           <button onclick={() => run(() => unlock())}>Открыть</button>
+          {#if !verified}<button
+              class="secondary"
+              onclick={() =>
+                run(async () => {
+                  await unlock();
+                  navigate("Резервная копия");
+                })}
+            >
+              Открыть и сделать копию
+            </button>{/if}
           {#if device && enrolled}<button
               onclick={() => run(() => unlock(true))}
             >
@@ -609,7 +744,7 @@
       {/if}
     {/if}
   </fieldset>
-  <footer>Stellar Testnet · B2 · Только тестовые средства</footer>
+  <footer>Stellar Testnet · B3 · Только тестовые средства</footer>
 </main>
 
 <style>
@@ -853,5 +988,9 @@
   }
   nav svg {
     display: block;
+  }
+  .secondary {
+    background: #e1efee;
+    color: #12615e;
   }
 </style>
