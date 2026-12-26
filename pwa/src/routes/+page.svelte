@@ -19,8 +19,21 @@
     signed = $state(""),
     status = $state("");
   let draft = $state<ReturnType<typeof w.review>>();
+
+  let assets = $state<ReturnType<typeof w.assets>>([]),
+    asset = $state("native"),
+    memo = $state(""),
+    records = $state<Awaited<ReturnType<typeof w.history>>>([]),
+    loaded = $state(false);
+  async function refresh() {
+    await w.refresh(a);
+    cache = w.cached(a);
+    assets = w.assets(a);
+  }
   let timer: ReturnType<typeof setTimeout>;
 
+  let external = $state(false);
+  let updateAvailable = $state(false);
   let screen = $state("Кошельки"),
     mode = $state("Создать"),
     name = $state(""),
@@ -38,7 +51,8 @@
     w.lock();
     ready = false;
     navigate("Кошельки");
-    to = amount = "";
+    to = amount = memo = "";
+    asset = "native";
     password = secret = recovery = signed = raw = status = "";
     draft = undefined;
   }
@@ -50,9 +64,11 @@
       await fn();
     } catch (e) {
       status =
-        e instanceof Error && e.message === "400"
-          ? "Horizon отклонил платёж. Проверьте остаток и sequence."
-          : "Не удалось выполнить действие. Проверьте данные и подключение. Если отправляли платёж, проверьте его статус перед повтором.";
+        e instanceof w.PaymentError
+          ? e.message
+          : e instanceof Error && e.message === "400"
+            ? "Horizon отклонил платёж. Проверьте остаток и номер транзакции."
+            : "Не удалось выполнить действие. Проверьте данные и подключение. Если отправляли платёж, проверьте его статус перед повтором.";
     } finally {
       busy = false;
     }
@@ -65,6 +81,9 @@
     enrolled = w.enrolled(id);
     watch = w.readonly(a);
     cache = w.cached(a);
+    assets = w.assets(a);
+    records = [];
+    loaded = false;
     qr = await w.qr(a);
   }
   async function unlock(device = false) {
@@ -74,6 +93,20 @@
     timer = setTimeout(lock, 120000);
   }
   onMount(() => {
+    const changed = () => {
+      updateAvailable = true;
+    };
+    const sw = navigator.serviceWorker;
+    if (sw?.controller) sw.addEventListener("controllerchange", changed);
+    const update = () => {
+      if (!document.hidden)
+        void sw
+          ?.getRegistration()
+          .then((r) => r?.update())
+          .catch(() => {});
+    };
+    document.addEventListener("visibilitychange", update);
+    update();
     void run(async () => {
       accounts = w.list();
       if (accounts.length) await select(accounts[0]);
@@ -82,7 +115,11 @@
     w.supportsDevice()
       .then((v) => (device = v))
       .catch(() => (device = false));
-    return lock;
+    return () => {
+      sw?.removeEventListener("controllerchange", changed);
+      document.removeEventListener("visibilitychange", update);
+      lock();
+    };
   });
 
   function resetDraft() {
@@ -107,23 +144,56 @@
     await select(id);
     status = "Кошелёк добавлен. Откройте его, чтобы сохранить резервную копию.";
   }
+  function short(id: string) {
+    return id.slice(0, 6) + "…" + id.slice(-6);
+  }
 </script>
+
+{#snippet identity(label: string, id: string)}
+  <details><summary>{label} · {short(id)}</summary><code>{id}</code></details>
+{/snippet}
 
 <svelte:window onpagehide={lock} bind:online />
 <main>
   <header><b><i>M</i> MTL Wallet</b><strong>TESTNET</strong></header>
   <fieldset disabled={busy}>
+    {#if updateAvailable}<aside>
+        Доступно обновление. Завершите текущую операцию и перезагрузите
+        страницу.
+      </aside>{/if}
     {#if a}
       <nav>
-        {#each ["Кошельки", "Получить", ...(ready ? ["Перевод", "Резервная копия"] : []), "Настройки"] as item}
+        {#each ["Кошельки", "История", "Настройки"] as item}
           <button
-            class={{ active: screen === item }}
+            class={{
+              active:
+                screen === item ||
+                (item === "Кошельки" &&
+                  ["Получить", "Перевод"].includes(screen)),
+            }}
             onclick={() => navigate(item)}
           >
             {item}
           </button>
         {/each}
-        {#if ready}<button onclick={lock}>Заблокировать</button>{/if}
+        {#if ready}<button
+            aria-label="Заблокировать"
+            title="Заблокировать"
+            onclick={lock}
+          >
+            <svg
+              width="18"
+              height="18"
+              viewBox="0 0 24 24"
+              fill="none"
+              stroke="currentColor"
+              stroke-width="2"
+            >
+              <rect x="5" y="10" width="14" height="11" rx="3" /><path
+                d="M8 10V7a4 4 0 0 1 8 0v3"
+              />
+            </svg>
+          </button>{/if}
       </nav>
     {/if}
     {#if !online}<aside>
@@ -241,32 +311,103 @@
           {#if cache.includes(" · ")}<time>
               {new Date(cache.split(" · ")[1]).toLocaleString("ru")}
             </time>{/if}
-          <code>{a}</code>
+          {@render identity("Адрес", a)}
           <button
+            class="refresh"
             onclick={() =>
               run(async () => {
-                await w.refresh(a);
-                cache = w.cached(a);
+                await refresh();
               })}
           >
             Обновить баланс
           </button>
+          <div class="actions">
+            <button onclick={() => navigate("Получить")}>
+              Получить
+            </button>{#if ready}<button onclick={() => navigate("Перевод")}>
+                Перевод
+              </button>{/if}
+          </div>
         </article>
-        {#if ready}
+        {#if assets.length}
           <section>
-            <h2>Сохраните резервную копию</h2>
-            <p>
-              Если браузер очистит данные, для восстановления понадобятся файл и
-              пароль копии.
-            </p>
-            <button onclick={() => navigate("Резервная копия")}>
+            <h2>Активы</h2>
+            {#each assets as item}
+              <div class="line">
+                <b>{item.code} · {item.value}</b>
+                {#if item.issuer}{@render identity(
+                    item.id.startsWith("pool/") ? "Пул" : "Эмитент",
+                    item.issuer,
+                  )}{:else}Нативный актив Stellar{/if}
+                {#if !item.transfer}<small>Недоступно для перевода</small>{/if}
+              </div>
+            {/each}
+          </section>{/if}
+        {#if ready}
+          <div class="backup">
+            <span>Резервная копия</span><button
+              onclick={() => navigate("Резервная копия")}
+            >
               Сделать копию
             </button>
-          </section>
+          </div>
         {/if}
+      {:else if screen === "История"}
+        <section>
+          <h2>Последние 20 транзакций</h2>
+          <button
+            onclick={() =>
+              run(async () => {
+                records = await w.history(a);
+                loaded = true;
+              })}
+          >
+            Загрузить историю
+          </button>
+          {#each records as row}
+            <div class="line">
+              {#each row.payments as move}
+                <div
+                  class={{ payment: true, incoming: move.direction === "in" }}
+                >
+                  <span>
+                    {move.direction === "in"
+                      ? "Получено"
+                      : move.direction === "out"
+                        ? "Отправлено"
+                        : "Себе"}
+                  </span>
+                  <b>
+                    {move.direction === "in"
+                      ? "+"
+                      : move.direction === "out"
+                        ? "−"
+                        : ""}{move.amount.includes(".")
+                      ? move.amount.replace(/\.?0+$/, "")
+                      : move.amount}
+                    {move.code}
+                  </b>
+                </div>
+                {@render identity(
+                  move.direction === "in" ? "От" : "Кому",
+                  move.counterparty,
+                )}
+                {#if move.issuer}{@render identity("Эмитент", move.issuer)}{/if}
+              {:else}<b>
+                  {row.success ? "Транзакция" : "Ошибка транзакции"}
+                </b>{/each}
+              <time>{row.date} · Операций · {row.count}</time>
+              <details>
+                <summary>Подробности</summary><code>
+                  Источник · {row.source}
+                </code><code>Хеш · {row.hash}</code>
+              </details>
+            </div>
+          {:else}{#if loaded}<p>Транзакций пока нет</p>{/if}{/each}
+        </section>
       {:else if screen === "Получить"}
         <section>
-          <h2>Получить XLM</h2>
+          <h2>Получить средства</h2>
           <img src={qr} alt="QR адреса" /><code>{a}</code><button
             onclick={() =>
               run(async () => {
@@ -303,54 +444,97 @@
               Настроить быстрый вход
             </button>{/if}
           {#if ready}<button onclick={() => navigate("Резервная копия")}>
-              Скачать резервную копию
+              Резервная копия
             </button>{/if}
         </section>
       {:else if ready && screen === "Перевод"}<section>
-          <h2>Перевод XLM</h2>
-          <p>Один платёж без комментария. Комиссия 0.0000100 XLM.</p>
-          <input
-            oninput={resetDraft}
-            aria-label="Получатель"
-            placeholder="Адрес G…"
-            bind:value={to}
-          />
-          <input
-            oninput={resetDraft}
-            aria-label="Сумма"
-            placeholder="0.0000000"
-            bind:value={amount}
-          />
-          <button
-            onclick={() =>
-              run(async () => {
-                raw = await w.build(a, to, amount);
-                draft = w.review(raw, a);
+          {#if !draft}
+            <h2>Перевод</h2>
+            <label>
+              Актив<select bind:value={asset} onchange={resetDraft}>
+                <option value="native">XLM · Stellar</option>
+                {#each assets.filter((x) => x.transfer && x.issuer) as item}<option
+                    value={item.id}
+                  >
+                    {item.code} · {item.issuer}
+                  </option>{/each}
+              </select>
+            </label>
+            {#if asset !== "native"}<code>
+                Эмитент · {assets.find((x) => x.id === asset)?.issuer}
+              </code>{/if}
+            <button onclick={() => run(refresh)}>Обновить активы</button>
+            <p>Текстовый Memo виден всем. Комиссия 0.0000100 XLM.</p>
+            <input
+              oninput={resetDraft}
+              aria-label="Получатель"
+              placeholder="Адрес G…"
+              bind:value={to}
+            />
+            <input
+              oninput={resetDraft}
+              aria-label="Сумма"
+              placeholder="0.0000000"
+              bind:value={amount}
+            /><label>
+              Memo · до 28 байт<input bind:value={memo} oninput={resetDraft} />
+            </label>
+            <button
+              onclick={() =>
+                run(async () => {
+                  external = false;
+                  raw = await w.build(a, to, amount, asset, memo);
+                  draft = w.review(raw, a);
+                  signed = "";
+                })}
+            >
+              Подготовить
+            </button>
+            <textarea
+              aria-label="XDR"
+              placeholder="Или вставьте Testnet XDR"
+              bind:value={raw}
+              oninput={() => {
+                draft = undefined;
                 signed = "";
-              })}
-          >
-            Подготовить
-          </button>
-          <textarea
-            aria-label="XDR"
-            placeholder="Или вставьте Testnet XDR"
-            bind:value={raw}
-            oninput={() => {
-              draft = undefined;
-              signed = "";
-            }}></textarea>
-          <button
-            onclick={() =>
-              run(() => {
-                draft = w.review(raw, a);
+              }}></textarea>
+            <button
+              onclick={() =>
+                run(() => {
+                  external = true;
+                  draft = w.review(raw, a);
+                  signed = "";
+                })}
+            >
+              Проверить XDR
+            </button>
+          {:else}
+            <button
+              onclick={() => {
+                draft = undefined;
                 signed = "";
-              })}
-          >
-            Проверить XDR
-          </button>
-          {#if draft}
-            <p>От {a} → {draft.to}</p>
-            <h2>{draft.amount} XLM</h2>
+              }}
+            >
+              Вернуться к вводу
+            </button>
+            <h2>{signed ? "Платёж подписан" : "Проверьте платёж"}</h2>
+            <p>Отправитель</p>
+            <code>{a}</code>
+            <p>Получатель</p>
+            <code>{draft.to}</code>
+            <h2>{draft.amount} {draft.code}</h2>
+            {#if draft.issuer}<code>Эмитент · {draft.issuer}</code>{:else}<p>
+                Нативный XLM
+              </p>{/if}
+            <p>
+              Memo · <bdi>
+                {draft.memo ? JSON.stringify(draft.memo) : "нет"}
+              </bdi>
+            </p>
+            {#if external}<p>
+                Для внешнего XDR баланс, номер и линии доверия в сети не
+                проверяются.
+              </p>{/if}
             <p>
               Комиссия 0.0000100 XLM · № {draft.sequence} · до {draft.expires}
             </p>
@@ -425,7 +609,7 @@
       {/if}
     {/if}
   </fieldset>
-  <footer>Stellar Testnet · Только тестовые средства</footer>
+  <footer>Stellar Testnet · B2 · Только тестовые средства</footer>
 </main>
 
 <style>
@@ -451,7 +635,7 @@
   }
   header {
     justify-content: space-between;
-    margin-bottom: 26px;
+    margin-bottom: 10px;
     font-size: 22px;
     letter-spacing: -0.6px;
   }
@@ -578,14 +762,15 @@
     white-space: nowrap;
   }
   nav {
-    flex-wrap: wrap;
+    justify-content: space-between;
     margin-bottom: 12px;
     gap: 4px;
   }
   nav button {
     color: #365565;
     background: transparent;
-    padding: 10px;
+    padding: 10px clamp(4px, 2vw, 10px);
+    font-size: clamp(12px, 3.5vw, 14px);
   }
   nav .active {
     background: #d6f1e8;
@@ -598,5 +783,75 @@
     background: #fff1cb;
     padding: 14px;
     border-radius: 12px;
+  }
+  .line {
+    border-top: 1px solid #dae3e8;
+    padding: 16px 0;
+    margin-top: 12px;
+  }
+  .line code {
+    margin: 6px 0;
+  }
+  bdi {
+    white-space: pre-wrap;
+  }
+  summary {
+    cursor: pointer;
+    font-size: 13px;
+    padding: 5px 0;
+  }
+  details code {
+    margin: 6px 0;
+  }
+  section summary,
+  time {
+    color: #516779;
+  }
+  article time {
+    color: #c4ede5;
+  }
+  article .refresh {
+    background: transparent;
+    color: #c4ede5;
+    text-decoration: underline;
+    font-size: 12px;
+    padding: 3px 0;
+  }
+  article details {
+    margin: 6px 0;
+  }
+  .actions,
+  .backup,
+  .payment {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 8px;
+  }
+  .actions button {
+    flex: 1;
+  }
+  .actions button:first-child {
+    background: white;
+  }
+  .backup {
+    font-size: 14px;
+    padding: 5px 12px;
+    border-radius: 16px;
+    background: #e1efee;
+  }
+  .backup button {
+    background: none;
+    color: #12615e;
+    padding: 9px 0;
+  }
+  .incoming b {
+    color: #097456;
+  }
+  .payment {
+    flex-wrap: wrap;
+  }
+  nav svg {
+    display: block;
   }
 </style>

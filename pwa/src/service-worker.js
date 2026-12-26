@@ -3,7 +3,12 @@ import { version } from "$app/env";
 const assets = ["/", ...[...build, ...files].map((f) => "/" + f.path)],
   name = "mtl-test-" + version;
 self.addEventListener("install", (e) =>
-  e.waitUntil(caches.open(name).then((c) => c.addAll(assets))),
+  e.waitUntil(
+    caches
+      .open(name)
+      .then((c) => c.addAll(assets))
+      .then(() => self.skipWaiting()),
+  ),
 );
 self.addEventListener("activate", (e) =>
   e.waitUntil(

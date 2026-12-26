@@ -50,14 +50,17 @@ test("offline payment and recovery", async ({ page, context, browser }) => {
   await page.getByText("Перевод", { exact: true }).click();
   await page.getByLabel("XDR", { exact: true }).fill(imported);
   await page.getByText("Проверить XDR").click();
+  await expect(page.getByText(/Для внешнего XDR/)).toBeVisible();
   await page.getByText("Подтвердить и подписать").click();
   await expect(page.getByLabel("Подписанный XDR")).not.toHaveValue("");
+  await page.getByText("Настройки", { exact: true }).click();
   await page.getByText("Резервная копия", { exact: true }).click();
   await page.getByLabel(/Отдельный пароль/).fill(pass + "2");
   const download = page.waitForEvent("download");
   await page.getByText("Скачать копию").click();
   const path = await (await download).path();
   await context.setOffline(false);
+  await page.getByText("Кошельки", { exact: true }).click();
   await page.getByText("Перевод", { exact: true }).click();
   await page.getByText("Отправить в Testnet").click();
   await expect(page.getByText(/Подтверждено/)).toBeVisible();
@@ -85,6 +88,7 @@ test("names, switch and watch-only isolation", async ({ page }) => {
   const pass = "local-testing-only";
   await page.getByLabel(/Локальный пароль/).fill(pass);
   await button("Создать кошелёк").click();
+  await page.locator("article summary").click();
   const id = await page.locator("code").innerText();
   await page.getByLabel("Локальный пароль").fill(pass);
   await button("Открыть").click();
@@ -115,4 +119,85 @@ test("names, switch and watch-only isolation", async ({ page }) => {
       () => document.documentElement.scrollWidth <= innerWidth,
     ),
   ).toBe(true);
+});
+test("asset selection, history and decoded review", async ({ page }) => {
+  const k = key(),
+    a = k.publicKey(),
+    to = key().publicKey(),
+    issuer = key().publicKey();
+  await page.route("https://horizon-testnet.stellar.org/**", (r) => {
+    const url = new URL(r.request().url());
+    const json = url.pathname.includes("transactions")
+      ? {
+          _embedded: {
+            records: [
+              {
+                hash: "b".repeat(64),
+                created_at: new Date().toISOString(),
+                successful: true,
+                source_account: a,
+                operation_count: 2,
+                envelope_xdr: payment(a, "1", to, "10"),
+              },
+            ],
+          },
+        }
+      : url.pathname === "/ledgers"
+        ? { _embedded: { records: [{ base_reserve_in_stroops: 5000000 }] } }
+        : {
+            sequence: "4",
+            account_id: url.pathname.split("/").pop(),
+            subentry_count: 1,
+            num_sponsoring: 0,
+            num_sponsored: 0,
+            balances: [
+              {
+                asset_type: "native",
+                balance: "10.0000000",
+                selling_liabilities: "0",
+              },
+              {
+                asset_type: "credit_alphanum4",
+                asset_code: "USD",
+                asset_issuer: issuer,
+                balance: "2",
+                selling_liabilities: "0",
+                buying_liabilities: "0",
+                limit: "10",
+                is_authorized: true,
+              },
+            ],
+          };
+    return r.fulfill({ json });
+  });
+  const click = (name: string) =>
+    page.getByRole("button", { name, exact: true }).click();
+  await page.goto("/");
+  await click("Импорт");
+  const password = page.getByLabel(/Локальный пароль/);
+  await password.fill("testing only 123");
+  await page.getByLabel("Тестовый секрет").fill(k.secret());
+  await click("Импорт ключа");
+  await click("Обновить баланс");
+  await expect(page.getByText("USD · 2")).toBeVisible();
+  await click("История");
+  await click("Загрузить историю");
+  await expect(page.getByText("Операций · 2")).toBeVisible();
+  await expect(page.getByText("−10 XLM")).toBeVisible();
+  await click("Кошельки");
+  await password.fill("testing only 123");
+  await click("Открыть");
+  await click("Перевод");
+  await page
+    .getByRole("combobox", { name: "Актив", exact: true })
+    .selectOption({ index: 1 });
+  await page.getByLabel("Получатель").fill(to);
+  await page.getByLabel("Сумма").fill("1.5");
+  await page.getByLabel(/Memo/).fill("тест");
+  await click("Подготовить");
+  await expect(page.getByText(/Для внешнего XDR/)).toHaveCount(0);
+  await expect(page.getByText(/1.5000000 USD/)).toBeVisible();
+  await expect(page.locator("bdi")).toContainText("тест");
+  await click("Подтвердить и подписать");
+  await expect(page.getByLabel("Подписанный XDR")).not.toHaveValue("");
 });

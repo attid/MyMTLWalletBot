@@ -1,6 +1,6 @@
-import { address, check, key, payment, review, sign } from "./domain";
+import { address, check, key, PaymentError, review, sign } from "./domain";
 import { seal, openBox, prf } from "./vault";
-import { balance, submit } from "./network";
+import { balance, build, history, submit } from "./network";
 import QR from "qrcode";
 const prefix = "mtl-test-v1/";
 export function wallet() {
@@ -36,6 +36,11 @@ export function wallet() {
     },
     review,
     submit,
+    history,
+    build,
+    PaymentError,
+    assets: (a: string): Awaited<ReturnType<typeof balance>>["assets"] =>
+      JSON.parse(localStorage.getItem("assets/" + a) || "[]"),
     list: () =>
       Object.keys(localStorage)
         .filter((k) => k.startsWith(prefix))
@@ -78,11 +83,9 @@ export function wallet() {
     cached: (a: string) => localStorage.getItem("balance/" + a) || "Нет данных",
     async refresh(a: string) {
       const b = await balance(a);
+      localStorage.setItem("assets/" + a, JSON.stringify(b.assets));
       localStorage.setItem("balance/" + a, b.value + " XLM · " + b.date);
       return b.seq;
-    },
-    async build(a: string, to: string, amount: string) {
-      return payment(a, await this.refresh(a), to, amount);
     },
     approve: (a: string, raw: string) => sign(raw, current(a)),
   };
