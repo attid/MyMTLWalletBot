@@ -18,6 +18,7 @@ from pydantic import BaseModel, ConfigDict, Field
 from webauthn import verify_registration_response
 from webauthn.helpers.exceptions import WebAuthnException
 
+import inbox
 from registry import (
     commit_grants,
     initialize,
@@ -53,6 +54,9 @@ class Bot(Request):
         "open",
         "approve",
         "approve_payment",
+        "approve_inbox",
+        "cancel_request",
+        "request_status",
         "deny",
         "devices",
         "revoke_device",
@@ -134,6 +138,10 @@ def start(body: Start):
 
 
 def bot(body: Bot):
+    if body.action in ("cancel_request", "request_status"):
+        return inbox.bot_request(
+            store, body.owner, body.rid, body.action == "cancel_request"
+        )
     if body.action in ("devices", "revoke_device", "revoke_grant", "revoke_all"):
         return manage(body.owner, body.action, body.rid, body.ids)
     old, r = read(body.rid)
@@ -162,11 +170,15 @@ def bot(body: Bot):
             live = wallets(cur, body.owner)
         if any(i not in live or r["available"].get(i) != live[i] for i in body.ids):
             raise HTTPException(403)
+        receive = body.action == "approve_inbox"
+        if receive and not all(live[i]["inbox"] for i in body.ids):
+            raise HTTPException(403)
         payment = body.action == "approve_payment"
         if payment and not all(live[i]["payment"] for i in body.ids):
             raise HTTPException(403)
         r.update(
             payment=payment,
+            inbox=receive,
             state="approved",
             challenge=secrets.token_urlsafe(32),
             selected={i: live[i] for i in body.ids},
@@ -237,6 +249,10 @@ def status(body: Status):
 def register(role):
     if role == "telegram":
         app.post("/internal/link")(bot)
+
+        @app.post("/internal/inbox")
+        def create_request(body: inbox.Payment):
+            return inbox.create(store, body)
     elif role == "device":
         initialize()
         from sessions import install

@@ -22,14 +22,24 @@ Exchange = Callable[[str, int, str, list[str]], Awaitable[dict[str, Any]]]
 
 
 async def exchange(rid: str, owner: int, action: str, ids: list[str]) -> dict[str, Any]:
+    path = "link"
+    payload: dict[str, Any] = {"rid": rid, "owner": owner, "action": action, "ids": ids}
+    if action == "create_request":
+        path = "inbox"
+        payload = {
+            "owner": owner,
+            "source": ids[0],
+            "destination": ids[1],
+            "amount": ids[2],
+        }
     tls = ssl.create_default_context(cafile="/run/wallet-link/ca.pem")
     tls.load_cert_chain("/run/wallet-link/cert.pem", "/run/wallet-link/key.pem")
-    async with aiohttp.ClientSession(timeout=aiohttp.ClientTimeout(total=6)) as client:
+    async with aiohttp.ClientSession(timeout=aiohttp.ClientTimeout(total=10)) as client:
         async with client.post(
-            "https://link-telegram:8443/internal/link",
+            "https://link-telegram:8443/internal/" + path,
             ssl=tls,
             allow_redirects=False,
-            json={"rid": rid, "owner": owner, "action": action, "ids": ids},
+            json=payload,
         ) as result:
             result.raise_for_status()
             return await result.json()
@@ -53,7 +63,7 @@ def make_router(call: Exchange = exchange) -> Router:
             info = await call(rid, user, "open", [])
             available = info["available"]
             selected.intersection_update(available)
-            if action in ("approve", "approve_payment", "deny"):
+            if action in ("approve", "approve_payment", "approve_inbox", "deny"):
                 if action == "deny" or selected:
                     await call(rid, user, action, sorted(selected))
                     await clear_state(state)
@@ -89,6 +99,10 @@ def make_router(call: Exchange = exchange) -> Router:
             buttons.append([button("Выбрать все", "all"), button("Отмена", "deny")])
             if selected:
                 buttons.append([button("Только просмотр", "approve")])
+                if all(available[i].get("inbox") for i in selected):
+                    buttons.append(
+                        [button("Получать заявки на подпись в PWA", "approve_inbox")]
+                    )
                 if all(available[i].get("payment") for i in selected):
                     buttons.append(
                         [button("Разрешить переводы с Passkey", "approve_payment")]
@@ -268,5 +282,47 @@ def make_router(call: Exchange = exchange) -> Router:
             return
         await state.update_data(device_menu=None, device_choices=[])
         await devices(session, user, state, app_context, choices[int(parts[2])])
+
+    @router.message(Command("pwapay", "pwastatus", "pwacancel"))
+    async def inbox_command(
+        message: types.Message,
+        command: CommandObject,
+        state: FSMContext,
+        session: AsyncSession,
+        app_context: AppContext,
+    ):
+        user = message.chat.id
+        await clear_state(state)
+        await clear_last_message_id(user, app_context=app_context)
+        args = (command.args or "").split()
+        text = "Testnet · /pwapay адрес_наблюдения адрес_получателя сумма_XLM"
+        try:
+            if command.command == "pwapay":
+                if len(args) == 3:
+                    result = await call("", user, "create_request", args)
+                    rid = result["requestId"]
+                    text = f"Testnet · {args[2]} XLM\nЗаявка создана на 5 минут. В MTL Wallet откройте «На подпись».\n\n/pwastatus {rid}\n/pwacancel {rid}"
+            elif len(args) == 1 and len(args[0]) == 32:
+                action = (
+                    "cancel_request"
+                    if command.command == "pwacancel"
+                    else "request_status"
+                )
+                result = await call(args[0], user, action, [])
+                status = {
+                    "pending": "Ожидает подписи",
+                    "cancelled": "Отменено",
+                    "queued": "В очереди",
+                    "sending": "Отправляется",
+                    "sent": "Подтверждено",
+                    "rejected": "Отклонено",
+                    "unknown": "Проверьте результат в Horizon перед повтором",
+                }
+                text = f"Testnet · {status[result['state']]}\n{result['txHash']}"
+            else:
+                text = f"/{command.command} идентификатор_заявки"
+        except (aiohttp.ClientError, OSError, TimeoutError):
+            text = "Заявка недоступна. Проверьте адреса, сумму и действующие заявки. Перед повтором проверьте историю."
+        await send_message(session, user, text, app_context=app_context)
 
     return router

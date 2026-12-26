@@ -11,7 +11,13 @@ from tests.conftest import (
 
 @pytest.mark.asyncio
 @pytest.mark.parametrize(
-    "selected,action", [("7", "approve"), ("8", "approve"), ("8", "approve_payment")]
+    "selected,action",
+    [
+        ("7", "approve"),
+        ("8", "approve"),
+        ("8", "approve_payment"),
+        ("9", "approve_inbox"),
+    ],
 )
 async def test_private_selection(
     mock_telegram, router_app_context, router_bot, selected, action
@@ -28,6 +34,7 @@ async def test_private_selection(
             "available": {
                 "7": {"address": "G" + "A" * 55, "kind": "платный"},
                 "8": {"address": "G" + "B" * 55, "kind": "бесплатный", "payment": True},
+                "9": {"address": "G" + "C" * 55, "kind": "просмотр", "inbox": True},
             },
         }
 
@@ -48,6 +55,7 @@ async def test_private_selection(
         if "reply_markup" in r["data"]
     )
     assert ("approve_payment" in markup) == (selected == "8")
+    assert ("approve_inbox" in markup) == (selected == "9")
     await feed(create_callback_update(123, "wl:" + rid + ":" + action, 3))
     assert events[-1] == (rid, 123, action, [selected])
     await feed(create_callback_update(123, "wl:" + rid + ":approve", 4))
@@ -114,4 +122,39 @@ async def test_device_confirmation(
             ("0" if expected == "revoke_all" else "x") * 32,
             ["9"] if expected == "revoke_grant" else [],
         )
+    ]
+
+
+@pytest.mark.asyncio
+async def test_testnet_payment_commands(mock_telegram, router_app_context, router_bot):
+    rid = "x" * 32
+    calls = []
+
+    async def call(req, owner, action, ids):
+        calls.append((req, owner, action, ids))
+        return {
+            "requestId": rid,
+            "state": "cancelled" if action == "cancel_request" else "pending",
+            "txHash": "a" * 64,
+        }
+
+    dp = router_app_context.dispatcher
+    dp.include_router(make_router(call))
+    args = ["G" + "A" * 55, "G" + "B" * 55, "0.125"]
+    for i, command in enumerate(
+        ["/pwapay " + " ".join(args), "/pwastatus " + rid, "/pwacancel " + rid]
+    ):
+        await dp.feed_update(
+            router_bot,
+            create_message_update(123, command, i + 1),
+            session=AsyncMock(),
+            app_context=router_app_context,
+        )
+        assert ["На подпись", "Ожидает подписи", "Отменено"][i] in next(
+            r["data"]["text"] for r in reversed(mock_telegram) if "text" in r["data"]
+        )
+    assert calls == [
+        ("", 123, "create_request", args),
+        (rid, 123, "request_status", []),
+        (rid, 123, "cancel_request", []),
     ]

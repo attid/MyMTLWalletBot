@@ -83,9 +83,23 @@ services:
 
   link-telegram:
     <<: *link
-    networks: [telegram,data]
+    networks: [telegram,data,lookup]
     volumes: ["./wallet_api/.local/telegram/server:/tls:ro"]
     environment: {WALLET_NETWORK: testnet, LINK_ROLE: telegram, TESTNET_SIGNER: "${TESTNET_SIGNER:-}"}
+
+  dispatch:
+    build:
+      context: ./wallet_api
+      dockerfile: ../Dockerfile.wallet-api
+    networks: [data,dispatch_net]
+    environment: {WALLET_NETWORK: testnet}
+    read_only: true
+    cap_drop: [ALL]
+    security_opt: [no-new-privileges:true]
+    command: ["python3","dispatch.py"]
+    depends_on:
+      redis: {condition: service_healthy}
+    restart: on-failure
 
   redis:
     image: redis:7-alpine@sha256:8da19c7399dca900c6822a1cf30f9d2285585e2c4b457ff4095b0f4500054d3f
@@ -119,6 +133,7 @@ networks:
   device: {internal: true}
   telegram: {internal: true}
   edge: {}
+  dispatch_net: {}
   frontend:
     internal: true
   api_net:

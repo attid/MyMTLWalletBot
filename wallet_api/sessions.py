@@ -36,7 +36,7 @@ class Login(Device):
 
 class Purpose(BaseModel):
     model_config = ConfigDict(extra="forbid")
-    action: Literal["wallets", "logout", "prepare", "status"]
+    action: Literal["wallets", "logout", "prepare", "status", "inbox", "reply"]
 
 
 def decode(value):
@@ -182,6 +182,9 @@ def install(app, store):
         )
         return key, device, owner
 
+    import inbox
+
+    inbox.install(app, store, session, authorize)
     signer = os.getenv("TESTNET_SIGNER")
     if signer:
         from payments import install_payments
@@ -196,7 +199,7 @@ def install(app, store):
                 """select w.id,w.public_key,w.free_wallet,w.use_pin,g.grant_version,g.permission
                 from wallet_device_access g join mymtlwalletbot w on w.id=g.wallet_id
                 where g.device_id=? and w.user_id=? and w.need_delete=0
-                and w.public_key=g.address_snapshot and g.permission in ('view','payment') order by w.id""",
+                and w.public_key=g.address_snapshot and g.permission in ('view','payment','inbox') order by w.id""",
                 (device, owner),
             )
             items = [
@@ -209,6 +212,8 @@ def install(app, store):
                     and free == 1
                     and pin == 0
                     and a == signer
+                    else ["view", "inbox"]
+                    if permission == "inbox" and pin == 10 and free == 0
                     else ["view"],
                     "version": version,
                 }

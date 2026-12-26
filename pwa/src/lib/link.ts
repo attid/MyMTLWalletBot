@@ -288,3 +288,57 @@ export async function serverSign(grant: Grant, raw: string) {
   review(raw, grant.address);
   return signed.toXDR();
 }
+
+export type InboxItem = {
+  requestId: string;
+  source: string;
+  network: string;
+  purpose: string;
+  unsignedXdr: string;
+  txHash: string;
+  expires: number;
+  state: "pending" | "queued" | "sending" | "sent" | "rejected" | "unknown";
+};
+const hex = (bytes: Uint8Array) =>
+  Array.from(bytes, (b) => b.toString(16).padStart(2, "0")).join("");
+export function reviewRequest(item: InboxItem) {
+  const details = review(item.unsignedXdr, item.source);
+  const tx = new Transaction(item.unsignedXdr, Networks.TESTNET);
+  check(
+    item.network === "testnet" &&
+      item.purpose === "payment" &&
+      !details.issuer &&
+      !details.memo &&
+      item.expires === Number(tx.timeBounds?.maxTime) &&
+      item.txHash === hex(tx.hash()),
+  );
+  return details;
+}
+export async function inbox(reply?: { requestId: string; signedXdr: string }) {
+  const binding = await existing();
+  check(binding);
+  const action = reply ? "reply" : "inbox";
+  const { nonce } = await api("session/challenge", { action });
+  const suffix = reply
+    ? "." +
+      reply.requestId +
+      "." +
+      hex(
+        new Uint8Array(
+          await crypto.subtle.digest(
+            "SHA-256",
+            new TextEncoder().encode(reply.signedXdr),
+          ),
+        ),
+      )
+    : "";
+  const response = await api(
+    reply ? "inbox/reply" : "inbox/list",
+    reply ?? {},
+    {
+      "X-MTL-Nonce": nonce,
+      "X-MTL-Proof": await signRequest(binding, action, nonce + suffix),
+    },
+  );
+  return (reply ? [response] : response.items) as InboxItem[];
+}

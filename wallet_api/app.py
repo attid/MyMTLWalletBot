@@ -20,7 +20,13 @@ def create_app(network: str) -> FastAPI:
 
     enabled = os.getenv("WALLET_LINKING") == "1"
     signing = enabled and bool(os.getenv("TESTNET_SIGNER"))
-    paths = {"/v1/link/start", "/v1/link/status", "/v1/link/finish"}
+    paths = {
+        "/v1/inbox/list",
+        "/v1/inbox/reply",
+        "/v1/link/start",
+        "/v1/link/status",
+        "/v1/link/finish",
+    }
     paths.update("/v1/session/" + a for a in ("start", "finish", "challenge", "logout"))
     if signing:
         paths.update({"/v1/sign/prepare", "/v1/sign/confirm", "/v1/sign/status"})

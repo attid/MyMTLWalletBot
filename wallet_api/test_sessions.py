@@ -101,3 +101,43 @@ def test_invalid_assertion_consumes_login(fixture):
     }
     assert client.post("/v1/session/finish", json=data).status_code == 403
     assert client.post("/v1/session/finish", json=data).status_code == 410
+
+
+@pytest.mark.parametrize(
+    "case", ["revoked", "wrong-address", "no-grant", "wrong-purpose", "changed-reply"]
+)
+def test_inbox_reply_needs_live_grant_and_bound_proof(fixture, monkeypatch, case):
+    import inbox
+
+    client, entries, cur, sign = fixture
+    monkeypatch.setattr(inbox, "transaction", lambda: nullcontext(cur))
+    rid = "z" * 32
+    entries[inbox.prefix(123) + rid] = json.dumps({"wallet": 7, "source": "expected"})
+    cur.fetchall.return_value = (
+        []
+        if case == "no-grant"
+        else [(7, "other" if case == "wrong-address" else "expected")]
+    )
+    if case == "revoked":
+        cur.fetchone.side_effect = [(1,), None]
+    action = "inbox" if case == "wrong-purpose" else "reply"
+    nonce = client.post("/v1/session/challenge", json={"action": action}).json()[
+        "nonce"
+    ]
+    digest = hashlib.sha256(b"original").hexdigest()
+    headers = {
+        "X-MTL-Nonce": nonce,
+        "X-MTL-Proof": sign(action, f"{nonce}.{rid}.{digest}"),
+    }
+    verify = Mock()
+    monkeypatch.setattr(inbox, "verify", verify)
+    reply = client.post(
+        "/v1/inbox/reply",
+        headers=headers,
+        json={
+            "requestId": rid,
+            "signedXdr": "tampered" if case == "changed-reply" else "original",
+        },
+    )
+    assert reply.status_code == (401 if case == "revoked" else 403)
+    verify.assert_not_called()

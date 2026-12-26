@@ -28,6 +28,7 @@ import { randomInt } from "node:crypto";
 const interrupt = process.env.MTL_DEMO_PAYMENT === "revoke";
 const lost = process.env.MTL_DEMO_PAYMENT === "lost";
 const transfer = lost || interrupt || process.env.MTL_DEMO_PAYMENT === "1";
+const destination = process.env.MTL_INBOX_DEST;
 const owner = randomInt(100000000, 900000000);
 /** @param {string[]} args @param {string} input */
 const run = (args, input) =>
@@ -54,7 +55,7 @@ const sql = (input) =>
     ],
     input,
   );
-/** @param {string} rid @param {number} [index] @param {{rid:string,owner:number,action:string,ids?:string[]}[]} [requests] */
+/** @param {string} rid @param {number} [index] @param {({rid:string,owner:number,action:string,ids?:string[]}|{owner:number,source:string,destination:string,amount:string})[]} [requests] */
 const bot = (rid, index = 0, requests = undefined) =>
   run(
     [
@@ -86,13 +87,23 @@ const bot = (rid, index = 0, requests = undefined) =>
         {
           rid,
           owner,
-          action: transfer && index === 1 ? "approve_payment" : "approve",
+          action:
+            transfer && index === 1
+              ? "approve_payment"
+              : index === 1 && !process.env.MTL_TEST_A
+                ? "approve_inbox"
+                : "approve",
           ids: [String(owner + index)],
         },
         {
           rid,
           owner,
-          action: transfer && index === 1 ? "approve_payment" : "approve",
+          action:
+            transfer && index === 1
+              ? "approve_payment"
+              : index === 1 && !process.env.MTL_TEST_A
+                ? "approve_inbox"
+                : "approve",
           ids: [String(owner + index)],
         },
       ],
@@ -106,6 +117,16 @@ const addresses = [
 ];
 for (const address of addresses) Keypair.fromPublicKey(address);
 try {
+  if (destination) {
+    Keypair.fromPublicKey(destination);
+    assert(!process.env.MTL_TEST_A && !process.env.MTL_TEST_B);
+    execFileSync("curl", [
+      "-fsS",
+      "--max-time",
+      "60",
+      "https://friendbot.stellar.org?addr=" + observed.publicKey(),
+    ]);
+  }
   for (let n = 0; n < 3; n++)
     sql(
       "insert into mymtlwalletbot(id,user_id,public_key,free_wallet,use_pin) values(" +
@@ -119,6 +140,7 @@ try {
         ");commit;",
     );
   for (const index of [0, 1, 2]) {
+    const incoming = index === 1 && !process.env.MTL_TEST_A;
     const pay = transfer && index === 1;
     const label = pay ? "СЕРВЕР · PASSKEY" : "СЕРВЕР · ПРОСМОТР";
     const context = await browser.newContext({
@@ -137,7 +159,7 @@ try {
         automaticPresenceSimulation: true,
       },
     });
-    page.setDefaultTimeout(pay ? 20000 : 8000);
+    page.setDefaultTimeout(pay || destination ? 20000 : 8000);
     if (pay)
       page.on("response", (r) => {
         if (r.url().includes("/sign/")) console.log(r.url(), r.status());
@@ -219,7 +241,7 @@ try {
     );
     assert.match(grants, new RegExp("WALLET_ID\\s+" + owner + "\\s"));
     assert.equal(grants.match(/WALLET_ID/g)?.length, index + 1);
-    assert.match(grants, pay ? /payment/ : /view/);
+    assert.match(grants, pay ? /payment/ : incoming ? /inbox/ : /view/);
 
     const assertion = page.waitForRequest((r) =>
       r.url().endsWith("/api/v1/session/finish"),
@@ -255,7 +277,7 @@ try {
     );
     assert.deepEqual(
       wallets[0].capabilities,
-      pay ? ["view", "payment"] : ["view"],
+      pay ? ["view", "payment"] : incoming ? ["view", "inbox"] : ["view"],
     );
     const cookie = (await page.context().cookies()).find(
       (c) => c.name === "__Host-mtl",
@@ -283,7 +305,7 @@ try {
       await page.getByText("Перевод", { exact: true }).count(),
       pay ? 1 : 0,
     );
-    if (!process.env.MTL_TEST_A)
+    if (!process.env.MTL_TEST_A && !(incoming && destination))
       await page.route("https://horizon-testnet.stellar.org/**", (r) =>
         r.fulfill({
           json: r.request().url().includes("transactions")
@@ -344,8 +366,67 @@ try {
       await page.getByLabel("Локальный пароль").fill(pass);
       await click("Открыть");
       await page.getByText("ЛОКАЛЬНЫЙ · ОТКРЫТ").waitFor();
-      await page.getByText("5.0000000 XLM", { exact: true }).waitFor();
+      if (!destination)
+        await page.getByText("5.0000000 XLM", { exact: true }).waitFor();
       await shot("local");
+      if (destination) {
+        const create = () =>
+          bot(rid, index, [
+            {
+              owner,
+              source: observed.publicKey(),
+              destination,
+              amount: "0.125",
+            },
+          ]);
+        const first = create();
+        assert.match(first, /^200\n[\w-]{32}$/);
+        const firstId = first.split("\n")[1];
+        await click("Обновить заявки");
+        await page.getByText("Проверить платёж").waitFor();
+        assert.equal(
+          bot(firstId, index, [
+            { rid: firstId, owner: owner + 1, action: "cancel_request" },
+            { rid: firstId, owner, action: "cancel_request" },
+          ]),
+          "410\n200",
+        );
+        await click("Обновить заявки");
+        await page.getByText("Заявок из Telegram пока нет.").waitFor();
+        const second = create();
+        assert.match(second, /^200\n[\w-]{32}$/);
+        await click("Обновить заявки");
+        await page.getByText("Проверить платёж").waitFor();
+        await shot("pending");
+        await click("Проверить платёж");
+        await page.getByText("0.1250000 XLM").waitFor();
+        await shot("review");
+        const response = page.waitForResponse((r) =>
+          r.url().endsWith("/inbox/reply"),
+        );
+        await click("Подписать и отправить в Testnet");
+        const result = await response;
+        assert.equal(result.status(), 200);
+        const accepted = await result.json();
+        assert.equal(accepted.requestId, second.split("\n")[1]);
+        assert.equal(accepted.state, "queued");
+        console.log("Testnet inbox", accepted.txHash);
+        await page
+          .getByText(/Telegram · Подтверждено в Testnet/)
+          .waitFor({ timeout: 50000 });
+        await page
+          .locator("article h1")
+          .filter({ hasText: "9999.8749900 XLM" })
+          .waitFor();
+        await shot("confirmed");
+        assert.equal(
+          bot(accepted.requestId, index, [
+            { rid: accepted.requestId, owner, action: "cancel_request" },
+          ]),
+          "409",
+        );
+      }
+
       assert.equal(leaked, false);
       await click("Настройки");
       await click("Удалить с устройства");

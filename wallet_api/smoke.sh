@@ -8,11 +8,11 @@ request() { curl --noproxy '*' --cacert "$local_ca" --max-time 10 -sS "$@"; }
 
 # Check actual host bindings and isolation, not just the intended YAML.
 docker inspect $(compose ps -q) | jq -e '
-  length == 8 and
+  length == 9 and
   ([.[].HostConfig.PortBindings[]?[]?] == [{"HostIp":"127.0.0.1","HostPort":"8443"}]) and
   (all(.[]; .State.Running)) and
   (all(.[]; (.NetworkSettings.Networks | keys | sort) ==
-    ({"api":["api_net","device"],"horizon":["edge","lookup"],"link-device":["data","device","lookup"],"link-telegram":["data","telegram"],"static":["frontend"],"gateway":["api_net","edge","frontend"],
+    ({"api":["api_net","device"],"horizon":["edge","lookup"],"link-device":["data","device","lookup"],"link-telegram":["data","lookup","telegram"],"dispatch":["data","dispatch_net"],"static":["frontend"],"gateway":["api_net","edge","frontend"],
       "redis":["data"],"firebird":["data"]}[.Config.Labels["com.docker.compose.service"]]
        | map("mmwb-wallet-testnet_"+.))))' >/dev/null
 request --retry 4 --retry-all-errors -f "$root/api/v1/health" | jq -e '.status=="ok" and .network=="testnet"' >/dev/null

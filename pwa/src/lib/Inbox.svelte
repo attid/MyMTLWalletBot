@@ -1,0 +1,247 @@
+<script lang="ts">
+  import { inbox, reviewRequest, type Grant, type InboxItem } from "./link";
+  import { onMount } from "svelte";
+  let {
+    grants,
+    active,
+    local,
+    select,
+    sign,
+    settled,
+    run,
+  }: {
+    grants: Grant[];
+    active: string;
+    local: string[];
+    select: (id: string) => Promise<void>;
+    sign: (a: string, raw: string) => string;
+    settled: (source: string) => Promise<void>;
+    run: (fn: () => Promise<void>) => Promise<void>;
+  } = $props();
+  let items = $state<InboxItem[]>([]),
+    selected = $state<
+      InboxItem & { details: ReturnType<typeof reviewRequest> }
+    >(),
+    message = $state(""),
+    loading = $state(false),
+    version = 0;
+  const states = {
+    pending: "Ожидает подписи",
+    queued: "В очереди",
+    sending: "Отправляется",
+    sent: "Подтверждено в Testnet",
+    rejected: "Отклонено",
+    unknown: "Проверьте хеш в Horizon перед повтором",
+  };
+  const allowed = (id: string) =>
+    grants.some(
+      (g) =>
+        g.address === id &&
+        g.kind === "watch" &&
+        g.capabilities.includes("inbox"),
+    );
+  async function load() {
+    const attempt = ++version;
+    loading = true;
+    try {
+      const result = await inbox();
+      if (attempt !== version) return;
+      const sent = result.filter(
+        (i) =>
+          i.state === "sent" &&
+          allowed(i.source) &&
+          items.some(
+            (old) => old.requestId === i.requestId && old.state !== "sent",
+          ),
+      );
+      items = result.filter((i) => allowed(i.source));
+      if (
+        selected &&
+        !items.some(
+          (i) =>
+            i.requestId === selected?.requestId &&
+            i.state === "pending" &&
+            i.txHash === selected?.txHash,
+        )
+      )
+        selected = undefined;
+      message = "";
+      for (const item of sent)
+        void settled(item.source).catch(() => {
+          if (attempt === version)
+            message = "Платёж подтверждён. Обновите баланс вручную.";
+        });
+    } catch {
+      if (attempt === version) {
+        items = [];
+        selected = undefined;
+        message = "Не удалось получить заявки. Обновите список.";
+      }
+    } finally {
+      if (attempt === version) loading = false;
+    }
+  }
+  onMount(() => {
+    void load();
+    const timer = setInterval(() => {
+      if (
+        !document.hidden &&
+        !loading &&
+        items.some(
+          (i) => i.state === "pending" && i.expires <= Date.now() / 1000,
+        )
+      ) {
+        void load();
+        return;
+      }
+      if (
+        !document.hidden &&
+        !loading &&
+        items.some((i) => ["queued", "sending"].includes(i.state))
+      )
+        void load();
+    }, 3000);
+    return () => {
+      version++;
+      clearInterval(timer);
+    };
+  });
+  async function confirm(item: InboxItem) {
+    if (!allowed(item.source) || item.source !== active) return;
+    reviewRequest(item);
+    const signedXdr = sign(item.source, item.unsignedXdr);
+    selected = undefined;
+    version++;
+    loading = true;
+    try {
+      const [accepted] = await inbox({ requestId: item.requestId, signedXdr });
+      items = items.map((i) => (i.requestId === item.requestId ? accepted : i));
+    } catch {
+      await load();
+      message =
+        "Ответ не подтверждён. Проверьте статус заявки и историю перед повтором.";
+    } finally {
+      loading = false;
+    }
+  }
+</script>
+
+<section>
+  <header>
+    <b>На подпись · {items.filter((i) => i.state === "pending").length}</b>
+    <button disabled={loading} onclick={() => load()}>Обновить заявки</button>
+  </header>
+  {#if message}<p role="alert">{message}</p>{/if}
+  {#if !items.length && !message}<p>
+      {loading ? "Проверяем заявки…" : "Заявок из Telegram пока нет."}
+    </p>{/if}
+  {#each items as item (item.requestId)}
+    {#if allowed(item.source)}
+      <div>
+        <b>Telegram · {states[item.state]}</b>
+        {#if item.state !== "pending"}
+          <code>{item.txHash}</code>
+        {:else if selected?.requestId === item.requestId}
+          <h2>{selected.details.amount} XLM</h2>
+          Отправитель<code>{item.source}</code>
+          Получатель<code>{selected.details.to}</code>
+          <p>
+            Без Memo · комиссия 0.0000100 XLM<br />№ {selected.details.sequence} ·
+            до {new Date(selected.details.expires).toLocaleTimeString("ru")}
+          </p>
+          {#if active === item.source}
+            <button disabled={loading} onclick={() => run(() => confirm(item))}>
+              Подписать и отправить в Testnet
+            </button>
+          {:else if local.includes(item.source)}
+            <button onclick={() => run(() => select(item.source))}>
+              Выбрать локальный кошелёк
+            </button>
+            <p>Откройте кошелёк локальным паролем или быстрым входом.</p>
+          {:else}<p>Добавьте ключ этого адреса на устройстве.</p>{/if}
+          <button class="secondary" onclick={() => (selected = undefined)}>
+            Закрыть
+          </button>
+        {:else}
+          <p>
+            {item.source.slice(0, 6)}…{item.source.slice(-6)} · до {new Date(
+              item.expires * 1000,
+            ).toLocaleTimeString("ru")}
+          </p>
+          <button
+            disabled={loading}
+            onclick={() => {
+              try {
+                selected = { ...item, details: reviewRequest(item) };
+                message = "";
+              } catch {
+                message =
+                  "Заявка истекла или не прошла проверку. Обновите список.";
+              }
+            }}
+          >
+            Проверить платёж
+          </button>
+        {/if}
+      </div>
+    {/if}
+  {/each}
+</section>
+
+<style>
+  section {
+    background: white;
+    border-radius: 20px;
+    padding: 18px;
+    margin: 14px 0;
+    font-size: 14px;
+  }
+  header {
+    display: flex;
+    justify-content: space-between;
+    align-items: center;
+  }
+  div {
+    margin-top: 12px;
+    padding-top: 12px;
+    border-top: 1px solid #dae6ea;
+  }
+  button {
+    font: inherit;
+    font-weight: 650;
+    border: 0;
+    border-radius: 12px;
+    padding: 12px;
+    background: #106761;
+    color: white;
+    width: 100%;
+    margin-top: 8px;
+    cursor: pointer;
+  }
+  button:disabled {
+    opacity: 0.6;
+  }
+  header button,
+  .secondary {
+    background: #e1efee;
+    color: #12615e;
+  }
+  header button {
+    width: auto;
+    margin: 0;
+    padding: 9px;
+  }
+  p {
+    color: #516779;
+    margin: 10px 0 0;
+  }
+  code {
+    display: block;
+    overflow-wrap: anywhere;
+    margin: 4px 0 12px;
+  }
+  h2 {
+    font-size: 24px;
+    margin: 12px 0;
+  }
+</style>

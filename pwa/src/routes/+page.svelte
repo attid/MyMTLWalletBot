@@ -2,6 +2,7 @@
   import { onMount } from "svelte";
   import { wallet } from "../lib/wallet";
   import Security from "../lib/Security.svelte";
+  import Inbox from "../lib/Inbox.svelte";
   import Link from "../lib/Link.svelte";
 
   import { serverSign, alias, renameGrant, type Grant } from "../lib/link";
@@ -456,6 +457,19 @@
         </button>
       </div>
       {#if screen === "Кошельки"}
+        {#if grants.some((g) => g.capabilities.includes("inbox"))}
+          {#key grants}<Inbox
+              {grants}
+              active={ready ? a : ""}
+              local={accounts.filter((id) => !w.readonly(id))}
+              {select}
+              sign={w.approve}
+              settled={async (source) => {
+                if (source === a) await refresh();
+              }}
+              {run}
+            />{/key}
+        {/if}
         <article>
           {#if remote}<div class="server-name">
               {name} · {remote.kind === "free"
@@ -916,7 +930,7 @@
       {/if}
     {/if}
   </fieldset>
-  <footer>Stellar Testnet · B4.7a · Только тестовые средства</footer>
+  <footer>Stellar Testnet · B4.7b · Только тестовые средства</footer>
 </main>
 
 <style>
