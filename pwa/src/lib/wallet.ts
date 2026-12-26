@@ -21,6 +21,19 @@ export function wallet() {
   }
   return {
     lock,
+    name: (a: string) =>
+      localStorage.getItem("name/" + a) || "Кошелёк " + a.slice(-5),
+    rename: (a: string, name: string) =>
+      localStorage.setItem("name/" + address(a), name.trim().slice(0, 32)),
+    enrolled: (a: string) => !!localStorage.getItem("device/" + a),
+    async supportsDevice() {
+      if (typeof PublicKeyCredential === "undefined") return false;
+      const capabilities = await PublicKeyCredential.getClientCapabilities?.();
+      return (
+        capabilities?.["extension:prf"] === true &&
+        capabilities.userVerifyingPlatformAuthenticator === true
+      );
+    },
     review,
     submit,
     list: () =>

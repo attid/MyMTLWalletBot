@@ -19,6 +19,7 @@ test("offline payment and recovery", async ({ page, context, browser }) => {
   );
   await page.goto("/");
   const password = page.getByLabel(/Локальный пароль/);
+  await page.getByRole("button", { name: "Импорт", exact: true }).click();
   await password.fill(pass);
   await page.getByLabel("Тестовый секрет").fill(k.secret());
   await page.getByText("Импорт ключа").click();
@@ -46,15 +47,18 @@ test("offline payment and recovery", async ({ page, context, browser }) => {
   await expect(page.getByText(/10.0000000 XLM/)).toBeVisible();
   await password.fill(pass);
   await page.getByText("Открыть", { exact: true }).click();
+  await page.getByText("Перевод", { exact: true }).click();
   await page.getByLabel("XDR", { exact: true }).fill(imported);
   await page.getByText("Проверить XDR").click();
   await page.getByText("Подтвердить и подписать").click();
   await expect(page.getByLabel("Подписанный XDR")).not.toHaveValue("");
+  await page.getByText("Резервная копия", { exact: true }).click();
   await page.getByLabel(/Отдельный пароль/).fill(pass + "2");
   const download = page.waitForEvent("download");
   await page.getByText("Скачать копию").click();
   const path = await (await download).path();
   await context.setOffline(false);
+  await page.getByText("Перевод", { exact: true }).click();
   await page.getByText("Отправить в Testnet").click();
   await expect(page.getByText(/Подтверждено/)).toBeVisible();
   const fresh = await browser.newPage();
@@ -63,10 +67,52 @@ test("offline payment and recovery", async ({ page, context, browser }) => {
     await navigator.serviceWorker.ready;
   });
   await fresh.context().setOffline(true);
+  await fresh.getByText("Из копии", { exact: true }).click();
   await fresh.getByLabel(/Локальный пароль/).fill(pass + "3");
   await fresh.getByLabel("Файл").setInputFiles(path);
   await fresh.getByLabel("Пароль копии").fill(pass + "2");
   await fresh.getByText(/Восстановить с/).click();
   await expect(fresh.locator("code")).toHaveText(a);
   await fresh.close();
+});
+test("names, switch and watch-only isolation", async ({ page }) => {
+  await page.addInitScript(() =>
+    Object.defineProperty(window, "PublicKeyCredential", { value: undefined }),
+  );
+  await page.goto("/");
+  const button = (name: string) =>
+    page.getByRole("button", { name, exact: true });
+  const pass = "local-testing-only";
+  await page.getByLabel(/Локальный пароль/).fill(pass);
+  await button("Создать кошелёк").click();
+  const id = await page.locator("code").innerText();
+  await page.getByLabel("Локальный пароль").fill(pass);
+  await button("Открыть").click();
+  await expect(button("Сделать копию")).toBeVisible();
+  await button("Настройки").click();
+  await expect(button("Настроить быстрый вход")).toHaveCount(0);
+  await page.getByLabel("Название").fill("Основной");
+  await button("Сохранить").click();
+  await button("+ Добавить").click();
+  await button("Наблюдение").click();
+  const other = key().publicKey();
+  await page.getByLabel("Наблюдение").fill(other);
+  await button("Наблюдать").click();
+  await expect(page.locator("code")).toHaveText(other);
+  await expect(button("Перевод")).toHaveCount(0);
+  await expect(button("Резервная копия")).toHaveCount(0);
+  await button("Получить").click();
+  await expect(page.getByAltText("QR адреса")).toBeVisible();
+  await page.reload();
+  await page.getByLabel("Аккаунт").selectOption(id);
+  await expect(
+    page.getByLabel("Аккаунт").locator("option:checked"),
+  ).toContainText("Основной");
+  await expect(button("Открыть")).toBeVisible();
+  await expect(button("Перевод")).toHaveCount(0);
+  expect(
+    await page.evaluate(
+      () => document.documentElement.scrollWidth <= innerWidth,
+    ),
+  ).toBe(true);
 });
