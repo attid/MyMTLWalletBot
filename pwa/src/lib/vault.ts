@@ -4,7 +4,8 @@ const random = (n: number) => crypto.getRandomValues(new Uint8Array(n));
 const encode = (b: Uint8Array) => btoa(String.fromCharCode(...b));
 const decode = (s: string) => Uint8Array.from(atob(s), (c) => c.charCodeAt(0));
 const bytes = (s: string) => new TextEncoder().encode(s);
-type Purpose = "local" | "backup" | "prf";
+type Purpose = "local" | "backup" | "prf" | "member";
+type Protector = "app-password" | "app-prf";
 async function derive(password: string | ArrayBuffer, salt: Uint8Array) {
   if (typeof password === "string")
     check(password.length >= 12 && password.length <= 256);
@@ -30,14 +31,21 @@ export async function seal(
   password: string | ArrayBuffer,
   purpose: Purpose,
 ) {
+  return encrypt(bytes(k.secret()), k.publicKey(), password, purpose);
+}
+async function encrypt(
+  value: Uint8Array<ArrayBuffer>,
+  a: string,
+  password: string | ArrayBuffer,
+  purpose: Purpose | Protector,
+) {
   const salt = random(16),
-    iv = random(12),
-    a = k.publicKey();
+    iv = random(12);
   const header = ["testnet-v1", purpose, a, encode(salt), encode(iv)];
   const data = await crypto.subtle.encrypt(
     { name: "AES-GCM", iv, additionalData: bytes(JSON.stringify(header)) },
     await derive(password, salt),
-    bytes(k.secret()),
+    value,
   );
   return JSON.stringify([...header, encode(new Uint8Array(data))]);
 }
@@ -45,6 +53,16 @@ export async function openBox(
   box: string,
   password: string | ArrayBuffer,
   purpose: Purpose,
+) {
+  const { a, clear } = await decrypt(box, password, purpose);
+  const k = key(new TextDecoder().decode(clear));
+  check(k.publicKey() === a);
+  return k;
+}
+async function decrypt(
+  box: string,
+  password: string | ArrayBuffer,
+  purpose: Purpose | Protector,
 ) {
   check(box.length < 1024);
   const [v, p, a, s, i, c] = JSON.parse(box);
@@ -64,9 +82,31 @@ export async function openBox(
     await derive(password, decode(s)),
     decode(c),
   );
-  const k = key(new TextDecoder().decode(clear));
-  check(k.publicKey() === a);
-  return k;
+  return { a, clear };
+}
+export async function wrapAppKey(
+  raw: ArrayBuffer,
+  password: string | ArrayBuffer,
+) {
+  check(raw.byteLength === 32);
+  return encrypt(
+    new Uint8Array(raw),
+    "app",
+    password,
+    typeof password === "string" ? "app-password" : "app-prf",
+  );
+}
+export async function unwrapAppKey(
+  box: string,
+  password: string | ArrayBuffer,
+) {
+  const { a, clear } = await decrypt(
+    box,
+    password,
+    typeof password === "string" ? "app-password" : "app-prf",
+  );
+  check(a === "app" && clear.byteLength === 32);
+  return clear;
 }
 export async function prf(a: string, id?: string) {
   const extensions = { prf: { eval: { first: bytes("MTL Testnet " + a) } } };

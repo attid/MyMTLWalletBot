@@ -370,3 +370,141 @@ test("upgrade a watched address from a matching backup only", async ({
     k.secret(),
   );
 });
+
+test("group unlock, isolated personal fallback and shortest timeout", async ({
+  page,
+}, testInfo) => {
+  await page.clock.install();
+  await page.addInitScript(() => {
+    const prf = crypto.getRandomValues(new Uint8Array(32)).buffer;
+    Object.defineProperty(PublicKeyCredential, "getClientCapabilities", {
+      value: async () => ({
+        "extension:prf": true,
+        userVerifyingPlatformAuthenticator: true,
+      }),
+    });
+    Object.defineProperty(navigator, "credentials", {
+      value: {
+        create: async () => ({ rawId: new Uint8Array([2]).buffer }),
+        get: async () => ({
+          getClientExtensionResults: () => ({
+            prf: { results: { first: prf } },
+          }),
+        }),
+      },
+    });
+  });
+  const shot = async (name: string) => {
+    if (process.env.MTL_SHOTS && testInfo.project.name === "mobile")
+      await page.screenshot({
+        path: process.env.MTL_SHOTS + "/" + name + ".png",
+        fullPage: true,
+      });
+  };
+  await page.goto("/");
+  const click = (name: string) =>
+    page.getByRole("button", { name, exact: true }).click();
+  const field = (name: string) => page.getByLabel(name, { exact: true });
+  const app = "testing shared application";
+  const accounts = [key(), key()];
+  const passwords = ["personal home 123", "personal work 456"];
+  const common = field("Пароль приложения");
+  const submit = () => click("Подтвердить изменения");
+  const enter = async (password = app) => {
+    await common.fill(password);
+    await click("Открыть группу");
+  };
+  const choose = async (i: number) => {
+    await field("Аккаунт").selectOption(accounts[i].publicKey());
+  };
+  for (const [i, k] of accounts.entries()) {
+    if (i) await click("+ Добавить");
+    await click("Импорт");
+    await field("Тестовый секрет").fill(k.secret());
+    await page.getByLabel(/Локальный пароль/).fill(passwords[i]);
+    await click("Импорт ключа");
+    await field("Локальный пароль").fill(passwords[i]);
+    await click("Открыть");
+    await click("Настройки");
+    await field("Название").fill(i ? "Рабочий" : "Домашний");
+    await click("Сохранить");
+    if (!i) await page.getByLabel(/Автоблокировка/).selectOption("30");
+    await click(i ? "Добавить в общий вход" : "Настроить общий вход");
+    if (i) {
+      await field("Локальный пароль кошелька").fill(passwords[i]);
+      await common.fill(app + "wrong");
+      await submit();
+      await expect(page.getByRole("status")).toContainText(
+        "Неверный пароль приложения",
+      );
+    }
+    await field("Локальный пароль кошелька").fill(passwords[i]);
+    await common.fill(app);
+    if (!i) await field("Повторите пароль приложения").fill(app);
+    await submit();
+    await expect(common).toBeVisible();
+  }
+  await enter(app + "!");
+  await expect(page.getByRole("status")).toContainText(
+    "Проверьте пароль приложения",
+  );
+  await enter();
+  await choose(0);
+  await expect(page.getByText("ЛОКАЛЬНЫЙ · ОТКРЫТ")).toBeVisible();
+  await click("Настройки");
+  await shot("settings");
+  await click("Настроить общий Passkey");
+  await common.fill(app);
+  await submit();
+  await expect(page.getByText("Общий вход с Passkey настроен.")).toBeVisible();
+  await shot("locked");
+  await click("Открыть группу с Passkey");
+  await choose(1);
+  await expect(page.getByText("ЛОКАЛЬНЫЙ · ОТКРЫТ")).toBeVisible();
+  await shot("opened");
+  await page.clock.fastForward(31000);
+  await expect(common).toBeVisible();
+  await click("Открыть только этот кошелёк");
+  await field("Локальный пароль").fill(passwords[1]);
+  await click("Открыть");
+  await choose(0);
+  await expect(common).toBeVisible();
+  await page.reload();
+  await click("Открыть группу с Passkey");
+  await expect(page.getByRole("status")).toContainText(
+    "Не удалось открыть группу",
+  );
+  await enter();
+  await click("Настройки");
+  await click("Отключить общий Passkey");
+  await common.fill(app);
+  await submit();
+  await expect(
+    page.getByRole("button", { name: "Открыть группу с Passkey" }),
+  ).toHaveCount(0);
+  await enter();
+  await click("Настройки");
+  await click("Сменить пароль приложения");
+  await common.fill(app);
+  await field("Новый пароль приложения").fill(app + "2");
+  await field("Повторите пароль приложения").fill(app + "2");
+  await submit();
+  await enter();
+  await expect(page.getByRole("status")).toContainText(
+    "Проверьте пароль приложения",
+  );
+  await enter(app + "2");
+  await choose(1);
+  await click("Настройки");
+  await click("Исключить из общего входа");
+  await field("Локальный пароль кошелька").fill(passwords[1]);
+  await submit();
+  await expect(field("Локальный пароль")).toBeVisible();
+  await choose(0);
+  await enter(app + "2");
+  await choose(1);
+  await expect(field("Локальный пароль")).toBeVisible();
+  const storage = await page.evaluate(() => JSON.stringify(localStorage));
+  for (const value of [app, ...passwords, ...accounts.map((k) => k.secret())])
+    expect(storage).not.toContain(value);
+});

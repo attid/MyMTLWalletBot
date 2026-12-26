@@ -1,6 +1,7 @@
 <script lang="ts">
   import { onMount } from "svelte";
   import { wallet } from "../lib/wallet";
+  import GroupSettings from "../lib/GroupSettings.svelte";
   import Security from "../lib/Security.svelte";
   import Inbox from "../lib/Inbox.svelte";
   import Link from "../lib/Link.svelte";
@@ -73,6 +74,9 @@
     verified = $state<string | null>(null),
     checking = $state(false),
     deadline = 0;
+  let group = $state(w.groupInfo(""));
+  let common = $state(false),
+    personal = $state(false);
   function activity() {
     if (!ready) return;
     if (deadline && Date.now() >= deadline) {
@@ -80,8 +84,11 @@
       return;
     }
     clearTimeout(timer);
-    deadline = Date.now() + seconds * 1000;
-    timer = setTimeout(lock, seconds * 1000);
+    const duration = common
+      ? Math.min(seconds, ...group.members.map((id) => w.timeout(id)))
+      : seconds;
+    deadline = Date.now() + duration * 1000;
+    timer = setTimeout(lock, duration * 1000);
   }
   $effect(() => {
     if (ready && w.durations.includes(seconds)) activity();
@@ -120,10 +127,14 @@
     screen = next;
   }
   function lock() {
+    w.lock();
+    resetScreen();
+    group = w.groupInfo(a);
+  }
+  function resetScreen() {
     deadline = 0;
     clearTimeout(timer);
-    w.lock();
-    ready = false;
+    ready = common = personal = false;
     navigate("Кошельки");
     to = amount = memo = "";
     asset = "native";
@@ -150,7 +161,9 @@
   async function select(id: string, grant?: Grant) {
     const sameAddress = id === a;
     remote = grant;
-    lock();
+    if (deadline && Date.now() >= deadline) w.lock();
+    resetScreen();
+    group = w.groupInfo(id);
     accounts = w.list();
     a = id;
     seconds = w.timeout(id);
@@ -164,7 +177,22 @@
     }
     records = [];
     loaded = false;
+    ready = common = await w.focus(id, !grant);
     qr = await w.qr(a);
+  }
+  async function unlockApp(useDevice = false) {
+    try {
+      await w.unlockGroup(a, useDevice ? undefined : password);
+      ready = common = true;
+    } catch {
+      throw new w.PaymentError(
+        useDevice
+          ? "Не удалось открыть группу. Введите пароль приложения."
+          : "Проверьте пароль приложения или откройте кошелёк отдельно.",
+      );
+    } finally {
+      password = "";
+    }
   }
   async function unlock(device = false) {
     try {
@@ -178,6 +206,7 @@
       );
     }
     password = "";
+    common = false;
     ready = true;
   }
   onMount(() => {
@@ -520,6 +549,12 @@
               </button>{/if}
           </div>
         </article>
+        {#if common}<p>
+            Общий вход · {group.members.length} · автоблокировка через {Math.min(
+              seconds,
+              ...group.members.map((id) => w.timeout(id)),
+            )} с
+          </p>{/if}
         {#if remote?.kind === "watch" || (!remote && watch)}
           <section>
             <b>Подпись на этом устройстве</b>
@@ -667,6 +702,17 @@
             >
               Настроить быстрый вход
             </button>{/if}
+          {#if ready}<GroupSettings
+              {w}
+              {a}
+              {group}
+              {run}
+              {device}
+              done={(message) => {
+                lock();
+                status = message;
+              }}
+            />{/if}
           {#if ready}<button onclick={() => navigate("Резервная копия")}>
               Резервная копия
             </button>{/if}
@@ -906,31 +952,57 @@
         </section>{/if}
       {#if !ready && !watch && screen !== "Получить"}
         <section>
-          <label>
-            Локальный пароль<input type="password" bind:value={password} />
-          </label>
-          <button onclick={() => run(() => unlock())}>Открыть</button>
-          {#if !verified}<button
+          {#if group.joined && !personal}
+            <b>Общий вход · {group.members.length}</b>
+            <label>
+              Пароль приложения<input type="password" bind:value={password} />
+            </label>
+            <button onclick={() => run(() => unlockApp())}>
+              Открыть группу
+            </button>
+            {#if group.device}<button
+                onclick={() => run(() => unlockApp(true))}
+              >
+                Открыть группу с Passkey
+              </button>{/if}
+          {:else}
+            <label>
+              Локальный пароль<input type="password" bind:value={password} />
+            </label>
+            <button onclick={() => run(() => unlock())}>Открыть</button>
+            {#if !verified}<button
+                class="secondary"
+                onclick={() =>
+                  run(async () => {
+                    await unlock();
+                    navigate("Резервная копия");
+                  })}
+              >
+                Открыть и сделать копию
+              </button>{/if}
+            {#if device && enrolled}<button
+                onclick={() => run(() => unlock(true))}
+              >
+                Войти с помощью устройства
+              </button>{/if}
+            <p>Откройте кошелёк для переводов и резервного копирования.</p>
+          {/if}
+          {#if group.joined}<button
               class="secondary"
-              onclick={() =>
-                run(async () => {
-                  await unlock();
-                  navigate("Резервная копия");
-                })}
+              onclick={() => {
+                personal = !personal;
+                password = status = "";
+              }}
             >
-              Открыть и сделать копию
+              {personal
+                ? "Вернуться к общему входу"
+                : "Открыть только этот кошелёк"}
             </button>{/if}
-          {#if device && enrolled}<button
-              onclick={() => run(() => unlock(true))}
-            >
-              Войти с помощью устройства
-            </button>{/if}
-          <p>Откройте кошелёк для переводов и резервного копирования.</p>
         </section>
       {/if}
     {/if}
   </fieldset>
-  <footer>Stellar Testnet · B4.7b · Только тестовые средства</footer>
+  <footer>Stellar Testnet · B4.7c · Только тестовые средства</footer>
 </main>
 
 <style>

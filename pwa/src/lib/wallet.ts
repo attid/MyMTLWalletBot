@@ -1,13 +1,16 @@
 import { address, check, key, PaymentError, review, sign } from "./domain";
 import { seal, openBox, prf } from "./vault";
 import { balance, build, history, submit } from "./network";
+import { groupSlot, groupInfo, groupSession, configure, detach } from "./group";
 import QR from "qrcode";
 const prefix = "mtl-test-v1/";
 export function wallet() {
   let active: ReturnType<typeof key> | undefined;
   let generation = 0;
+  const group = groupSession();
   function lock() {
     generation++;
+    group.close();
     active = undefined;
   }
   function current(a: string) {
@@ -35,6 +38,66 @@ export function wallet() {
   }
   return {
     lock,
+    groupInfo,
+    groupOpen: group.valid,
+    async configureGroup(
+      a: string,
+      action: Parameters<typeof configure>[1] | "leave",
+      local: string,
+      pass: string,
+      next: string,
+    ) {
+      const token = generation;
+      if (action === "join" || action === "leave") await authorize(a, local);
+      check(token === generation);
+      if (action === "leave") detach(a);
+      else
+        await configure(
+          current(a),
+          action,
+          pass,
+          () => {
+            check(token === generation);
+            current(a);
+          },
+          next,
+        );
+      lock();
+    },
+    async unlockGroup(a: string, pass?: string) {
+      lock();
+      const token = generation;
+      active = await group.unlock(a, pass, () =>
+        check(
+          token === generation &&
+            !!localStorage.getItem(prefix + a) &&
+            localStorage.getItem(prefix + a) !== "watch",
+        ),
+      );
+    },
+    async focus(a: string, local: boolean) {
+      if (
+        !local ||
+        !group.valid() ||
+        !groupInfo(a).joined ||
+        !localStorage.getItem(prefix + a) ||
+        localStorage.getItem(prefix + a) === "watch"
+      ) {
+        lock();
+        return false;
+      }
+      const token = ++generation;
+      active = undefined;
+      try {
+        const k = await group.switchTo(a);
+        check(token === generation);
+        active = k;
+        return true;
+      } catch {
+        lock();
+        return false;
+      }
+    },
     durations,
     timeout(a: string) {
       const t = Number(localStorage.getItem("timeout/" + a));
@@ -83,6 +146,7 @@ export function wallet() {
       if (localStorage.getItem(prefix + address(a)) !== "watch")
         await authorize(a, password);
       lock();
+      detach(a);
       for (const field of [
         "device/",
         "verified/",
@@ -97,6 +161,9 @@ export function wallet() {
     affectsAccess(a: string, field: string | null) {
       return (
         field === null ||
+        field === groupSlot ||
+        (field.startsWith("timeout/") && group.valid()) ||
+        (field.startsWith(prefix) && group.valid()) ||
         [prefix, "device/", "timeout/"].some((p) => field === p + a)
       );
     },
@@ -183,7 +250,8 @@ export function wallet() {
       return a;
     },
     async unlock(a: string, password?: string) {
-      const token = ++generation;
+      lock();
+      const token = generation;
       const device =
         password === undefined
           ? JSON.parse(localStorage.getItem("device/" + a) || "null")
