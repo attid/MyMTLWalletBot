@@ -49,6 +49,7 @@ class Request(Model):
 
 
 class Bot(Request):
+    backup_ids: list[str] = Field(default_factory=list, max_length=100)
     owner: int = Field(gt=0, lt=2**63)
     action: Literal[
         "open",
@@ -170,6 +171,8 @@ def bot(body: Bot):
             live = wallets(cur, body.owner)
         if any(i not in live or r["available"].get(i) != live[i] for i in body.ids):
             raise HTTPException(403)
+        if any(i not in body.ids or not live[i]["inbox"] for i in body.backup_ids):
+            raise HTTPException(403)
         receive = body.action == "approve_inbox"
         if receive and not all(live[i]["inbox"] for i in body.ids):
             raise HTTPException(403)
@@ -178,6 +181,7 @@ def bot(body: Bot):
             raise HTTPException(403)
         r.update(
             payment=payment,
+            backup_ids=body.backup_ids,
             inbox=receive,
             state="approved",
             challenge=secrets.token_urlsafe(32),

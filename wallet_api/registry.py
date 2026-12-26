@@ -8,6 +8,8 @@ import firebirdsql
 from fastapi import HTTPException
 
 SCHEMA = {
+    "WALLET_BACKUP_ACCESS": "device_id varchar(32),wallet_id integer,primary key(device_id,wallet_id)",
+    "WALLET_BACKUPS": "copy_id varchar(22) primary key, owner_id bigint not null, address_snapshot varchar(56) not null, credential_hash char(64) unique, credential_key varchar(2048), sign_count bigint, payload varchar(1024)",
     "WALLET_PAYMENTS": "request_id varchar(32) primary key, device_id varchar(32), wallet_id integer, tx_hash char(64) unique, signed_at timestamp default current_timestamp",
     "WALLET_OWNERS": "owner_id bigint primary key, epoch integer not null",
     "MYMTLWALLETBOT": "id integer primary key,user_id bigint, public_key varchar(56),need_delete smallint default 0, free_wallet smallint, use_pin smallint",
@@ -94,6 +96,11 @@ def commit_grants(rid, device, record, cred):
             (device, *cred),
         )
         for i, v in record["selected"].items():
+            if i in record.get("backup_ids", []):
+                cur.execute(
+                    "insert into wallet_backup_access(device_id,wallet_id) values(?,?)",
+                    (device, int(i)),
+                )
             cur.execute(
                 "insert into wallet_device_access(device_id,wallet_id,address_snapshot,permission) values(?,?,?,?)",
                 (

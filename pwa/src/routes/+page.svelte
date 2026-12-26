@@ -1,5 +1,13 @@
 <script lang="ts">
   import { onMount } from "svelte";
+  import Cloud from "../lib/Cloud.svelte";
+  let restoring = $state(false);
+  let cloud = $state(false);
+  onMount(() => {
+    cloud =
+      location.origin === "https://localhost:8443" &&
+      typeof PublicKeyCredential !== "undefined";
+  });
   import { wallet } from "../lib/wallet";
   import GroupSettings from "../lib/GroupSettings.svelte";
   import Security from "../lib/Security.svelte";
@@ -355,103 +363,110 @@
     <div role="status">{busy ? "Подождите…" : status}</div>
     <Link
       bind:registered
-      show={screen === "Добавить" || screen === "Настройки"}
+      show={(!restoring && screen === "Добавить") || screen === "Настройки"}
       {change}
     />
+    {#if cloud && screen === "Добавить" && !attaching}<Cloud
+        bind:restoring
+        {w}
+        {select}
+      />{/if}
     {#if screen === "Добавить" || attaching}
-      <section>
-        {#if attaching}
-          <small>ЛОКАЛЬНАЯ ПОДПИСЬ</small>
-          <h2>Добавить ключ</h2>
-          <b>{name}</b><code>{a}</code>
-          <p>
-            Введите секрет именно этого адреса или восстановите его из копии
-            MTL. Ключ останется в этом браузере. Используйте только Testnet.
-          </p>
-        {:else}
-          <small>MTL · STELLAR</small>
-          <h1>
-            {a
-              ? "Добавить кошелёк"
-              : registered
-                ? "Локальный кошелёк"
-                : "Ваш первый кошелёк"}
-          </h1>
-          <p>
-            Только для тестовой сети. Используйте тестовые ключи без реальных
-            средств.
-          </p>
-        {/if}
-        <nav class="modes">
-          {#each attaching ? modes.slice(1, 3) : modes as m}<button
-              class={{ active: mode === m }}
-              onclick={() => {
-                mode = m;
-                to = "";
-                navigate(screen);
-              }}
-            >
-              {m}
-            </button>{/each}
-        </nav>
-        {#if mode === "Наблюдение"}
-          <label>
-            Публичный адрес<input
-              placeholder="G…"
-              aria-label="Наблюдение"
-              bind:value={to}
-            />
-          </label>
-          <p>Можно смотреть баланс без права подписи.</p>
-        {:else}
-          {#if mode === "Импорт"}<label>
-              Тестовый секрет<input
-                placeholder="S…"
-                type="password"
-                bind:value={secret}
+      {#if !restoring}
+        <section>
+          {#if attaching}
+            <small>ЛОКАЛЬНАЯ ПОДПИСЬ</small>
+            <h2>Добавить ключ</h2>
+            <b>{name}</b><code>{a}</code>
+            <p>
+              Введите секрет именно этого адреса или восстановите его из копии
+              MTL. Ключ останется в этом браузере. Используйте только Testnet.
+            </p>
+          {:else}
+            <small>MTL · STELLAR</small>
+            <h1>
+              {a
+                ? "Добавить кошелёк"
+                : registered
+                  ? "Локальный кошелёк"
+                  : "Ваш первый кошелёк"}
+            </h1>
+            <p>
+              Только для тестовой сети. Используйте тестовые ключи без реальных
+              средств.
+            </p>
+          {/if}
+          <nav class="modes">
+            {#each attaching ? modes.slice(1, 3) : modes as m}<button
+                class={{ active: mode === m }}
+                onclick={() => {
+                  mode = m;
+                  to = "";
+                  navigate(screen);
+                }}
+              >
+                {m}
+              </button>{/each}
+          </nav>
+          {#if mode === "Наблюдение"}
+            <label>
+              Публичный адрес<input
+                placeholder="G…"
+                aria-label="Наблюдение"
+                bind:value={to}
               />
             </label>
-          {:else if mode === "Из копии"}
-            <label>Файл<input type="file" bind:files /></label>
+            <p>Можно смотреть баланс без права подписи.</p>
+          {:else}
+            {#if mode === "Импорт"}<label>
+                Тестовый секрет<input
+                  placeholder="S…"
+                  type="password"
+                  bind:value={secret}
+                />
+              </label>
+            {:else if mode === "Из копии"}
+              <label>Файл<input type="file" bind:files /></label>
+              <label>
+                Пароль копии<input type="password" bind:value={recovery} />
+              </label>
+              <p>
+                Задайте новый пароль для этого устройства. Он должен отличаться
+                от пароля копии.
+              </p>
+            {:else}<p>
+                Ключ хранится в этом браузере. После создания скачайте копию на
+                случай очистки данных.
+              </p>{/if}
             <label>
-              Пароль копии<input type="password" bind:value={recovery} />
+              Локальный пароль · от 12 символов<input
+                type="password"
+                bind:value={password}
+              />
             </label>
-            <p>
-              Задайте новый пароль для этого устройства. Он должен отличаться от
-              пароля копии.
-            </p>
-          {:else}<p>
-              Ключ хранится в этом браузере. После создания скачайте копию на
-              случай очистки данных.
-            </p>{/if}
-          <label>
-            Локальный пароль · от 12 символов<input
-              type="password"
-              bind:value={password}
-            />
-          </label>
-        {/if}
-        <button
-          disabled={(mode === "Импорт" && !secret) ||
-            (mode === "Из копии" && !files?.length)}
-          onclick={() => run(add)}
-        >
-          {attaching
-            ? "Сохранить ключ на устройстве"
-            : [
-                "Создать кошелёк",
-                "Импорт ключа",
-                "Восстановить с новым локальным паролем",
-                "Наблюдать",
-              ][modes.indexOf(mode)]}
-        </button>
-        {#if attaching}<button
-            class="secondary"
-            onclick={() => navigate("Кошельки")}
+          {/if}
+          <button
+            disabled={(mode === "Импорт" && !secret) ||
+              (mode === "Из копии" && !files?.length)}
+            onclick={() => run(add)}
           >
-            Отмена
-          </button>{/if}
-      </section>
+            {attaching
+              ? "Сохранить ключ на устройстве"
+              : [
+                  "Создать кошелёк",
+                  "Импорт ключа",
+                  "Восстановить с новым локальным паролем",
+                  "Наблюдать",
+                ][modes.indexOf(mode)]}
+          </button>
+          {#if attaching}<button
+              class="secondary"
+              onclick={() => navigate("Кошельки")}
+            >
+              Отмена
+            </button>{/if}
+        </section>
+      {/if}
     {:else if a}
       <div class="row">
         <select
@@ -702,6 +717,12 @@
             >
               Настроить быстрый вход
             </button>{/if}
+          {#each grants.filter((g) => cloud && ready && g.address === a && g.kind === "watch" && g.capabilities.includes("backup")) as g (g.grantId)}<Cloud
+              {w}
+              {a}
+              {select}
+              grant={g.grantId}
+            />{/each}
           {#if ready}<GroupSettings
               {w}
               {a}
@@ -1002,7 +1023,7 @@
       {/if}
     {/if}
   </fieldset>
-  <footer>Stellar Testnet · B4.7c · Только тестовые средства</footer>
+  <footer>Stellar Testnet · B4.7d · Только тестовые средства</footer>
 </main>
 
 <style>

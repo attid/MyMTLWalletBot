@@ -36,7 +36,9 @@ class Login(Device):
 
 class Purpose(BaseModel):
     model_config = ConfigDict(extra="forbid")
-    action: Literal["wallets", "logout", "prepare", "status", "inbox", "reply"]
+    action: Literal[
+        "wallets", "logout", "prepare", "status", "inbox", "reply", "backup"
+    ]
 
 
 def decode(value):
@@ -182,6 +184,10 @@ def install(app, store):
         )
         return key, device, owner
 
+    import backups
+
+    backups.install(app, store, session, authorize)
+
     import inbox
 
     inbox.install(app, store, session, authorize)
@@ -196,8 +202,9 @@ def install(app, store):
         with transaction() as cur:
             key, device, owner = authorize(cur, request, "wallets")
             cur.execute(
-                """select w.id,w.public_key,w.free_wallet,w.use_pin,g.grant_version,g.permission
+                """select w.id,w.public_key,w.free_wallet,w.use_pin,g.grant_version,g.permission,b.wallet_id
                 from wallet_device_access g join mymtlwalletbot w on w.id=g.wallet_id
+                left join wallet_backup_access b on b.device_id=g.device_id and b.wallet_id=g.wallet_id
                 where g.device_id=? and w.user_id=? and w.need_delete=0
                 and w.public_key=g.address_snapshot and g.permission in ('view','payment','inbox') order by w.id""",
                 (device, owner),
@@ -212,12 +219,16 @@ def install(app, store):
                     and free == 1
                     and pin == 0
                     and a == signer
+                    else ["view", "inbox", "backup"]
+                    if permission == "inbox" and pin == 10 and free == 0 and backup
+                    else ["view", "backup"]
+                    if permission == "view" and pin == 10 and free == 0 and backup
                     else ["view", "inbox"]
                     if permission == "inbox" and pin == 10 and free == 0
                     else ["view"],
                     "version": version,
                 }
-                for i, a, free, pin, version, permission in cur.fetchall()
+                for i, a, free, pin, version, permission, backup in cur.fetchall()
             ]
         remaining = store.ttl(key)
         if remaining <= 0:

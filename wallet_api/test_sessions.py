@@ -141,3 +141,70 @@ def test_inbox_reply_needs_live_grant_and_bound_proof(fixture, monkeypatch, case
     )
     assert reply.status_code == (401 if case == "revoked" else 403)
     verify.assert_not_called()
+
+
+@pytest.mark.parametrize(
+    "failure",
+    ["no-right", "stale", "different-action", "different-body", "different-session"],
+)
+def test_backup_proof_and_live_authority(fixture, monkeypatch, failure):
+    import backups
+
+    client, entries, cur, sign = fixture
+    monkeypatch.setattr(backups, "transaction", lambda: nullcontext(cur))
+    monkeypatch.setattr(backups, "owner_epoch", Mock())
+    cur.fetchall.return_value = [] if failure == "no-right" else [(7, "a", 1)]
+    gid = backups.digest(f"{DEVICE}:7:a")
+    nonce = client.post("/v1/session/challenge", json={"action": "backup"}).json()[
+        "nonce"
+    ]
+    cid = "a" * 22
+    binding = backups.digest(f"delete.{gid}.{cid}.")
+    headers = {
+        "X-MTL-Nonce": nonce,
+        "X-MTL-Proof": sign("backup", nonce + "." + binding),
+    }
+    response = client.post(
+        "/v1/backups/options",
+        headers=headers,
+        json={
+            "grantId": gid,
+            "copyId": cid,
+            "action": "list" if failure == "different-action" else "delete",
+        },
+    )
+    if failure in ("no-right", "different-action"):
+        assert response.status_code == (404 if failure == "no-right" else 403)
+        return
+    assert response.status_code == 200
+    challenge = response.json()["challenge"]
+    if failure == "stale":
+        cur.fetchall.return_value = [(7, "a", 2)]
+    if failure == "different-session":
+        entries[SESSION] = json.dumps([DEVICE, 123, 2])
+    verify = Mock()
+    monkeypatch.setattr(backups, "verify_user", verify)
+    payload = {
+        "credential": {},
+        "challenge": challenge,
+        "box": "other" if failure == "different-body" else "",
+    }
+    assert client.post("/v1/backups/finish", json=payload).status_code == 403
+    assert client.post("/v1/backups/finish", json=payload).status_code == 410
+    if failure != "different-body":
+        verify.assert_not_called()
+
+
+def test_recovery_has_one_attempt_and_no_login(fixture, monkeypatch):
+    import backups
+
+    client, _, cur, _ = fixture
+    monkeypatch.setattr(backups, "transaction", lambda: nullcontext(cur))
+    client.cookies.clear()
+    cur.fetchone.return_value = None
+    payload = client.post("/v1/backups/recover").json() | {
+        "credential": {"rawId": "YQ"}
+    }
+    assert client.post("/v1/backups/download", json=payload).status_code == 403
+    assert client.post("/v1/backups/download", json=payload).status_code == 410
+    assert not client.cookies

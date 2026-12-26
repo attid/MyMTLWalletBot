@@ -82,6 +82,10 @@ const bot = (rid, index = 0, requests = undefined) =>
           owner: owner + 1,
           action: "approve",
           ids: [String(owner + index)],
+          backup_ids:
+            index === 1 && !process.env.MTL_TEST_A
+              ? [String(owner + index)]
+              : [],
         },
         { rid, owner, action: "approve", ids: [String(owner + 2)] },
         {
@@ -94,6 +98,10 @@ const bot = (rid, index = 0, requests = undefined) =>
                 ? "approve_inbox"
                 : "approve",
           ids: [String(owner + index)],
+          backup_ids:
+            index === 1 && !process.env.MTL_TEST_A
+              ? [String(owner + index)]
+              : [],
         },
         {
           rid,
@@ -105,6 +113,10 @@ const bot = (rid, index = 0, requests = undefined) =>
                 ? "approve_inbox"
                 : "approve",
           ids: [String(owner + index)],
+          backup_ids:
+            index === 1 && !process.env.MTL_TEST_A
+              ? [String(owner + index)]
+              : [],
         },
       ],
     ),
@@ -149,16 +161,19 @@ try {
     const page = await context.newPage();
     const cdp = await page.context().newCDPSession(page);
     await cdp.send("WebAuthn.enable");
-    await cdp.send("WebAuthn.addVirtualAuthenticator", {
-      options: {
-        protocol: "ctap2",
-        transport: "internal",
-        hasResidentKey: true,
-        hasUserVerification: true,
-        isUserVerified: true,
-        automaticPresenceSimulation: true,
+    const { authenticatorId } = await cdp.send(
+      "WebAuthn.addVirtualAuthenticator",
+      {
+        options: {
+          protocol: "ctap2",
+          transport: "internal",
+          hasResidentKey: true,
+          hasUserVerification: true,
+          isUserVerified: true,
+          automaticPresenceSimulation: true,
+        },
       },
-    });
+    );
     page.setDefaultTimeout(pay || destination ? 20000 : 8000);
     if (pay)
       page.on("response", (r) => {
@@ -277,7 +292,11 @@ try {
     );
     assert.deepEqual(
       wallets[0].capabilities,
-      pay ? ["view", "payment"] : incoming ? ["view", "inbox"] : ["view"],
+      pay
+        ? ["view", "payment"]
+        : incoming
+          ? ["view", "inbox", "backup"]
+          : ["view"],
     );
     const cookie = (await page.context().cookies()).find(
       (c) => c.name === "__Host-mtl",
@@ -429,6 +448,118 @@ try {
 
       assert.equal(leaked, false);
       await click("Настройки");
+      if (!destination) {
+        page.on("response", (r) => {
+          if (r.url().includes("/backups/") && !r.ok())
+            console.log(r.url(), r.status());
+        });
+        await click("Копии на сервере");
+        await click("Создать серверную копию");
+        const recovery = await page.getByTestId("recovery-code").innerText();
+        function monitor(/** @type {import("@playwright/test").Page} */ p) {
+          p.on("request", (r) => {
+            const data = r.url() + (r.postData() ?? "");
+            if (
+              [secret, recovery, pass, "restored-wallet-pass"].some((s) =>
+                data.includes(s),
+              )
+            )
+              leaked = true;
+          });
+        }
+        monitor(page);
+        await page.getByLabel("Повторите сохранённый код").fill(recovery);
+        await page.getByLabel("Личный пароль кошелька").fill(pass);
+        await click("Зашифровать и загрузить");
+        const receipt = await page
+          .getByTestId("receipt")
+          .innerText({ timeout: 15000 });
+        await shot("saved");
+        const { credentials } = await cdp.send("WebAuthn.getCredentials", {
+          authenticatorId,
+        });
+        const resident = credentials.filter((c) => c.isResidentCredential);
+        assert.equal(resident.length, 1);
+        const clean = await browser.newContext({
+          viewport: { width: 390, height: 844 },
+        });
+        const restore = await clean.newPage();
+        restore.setDefaultTimeout(8000);
+        monitor(restore);
+        const virtual = await clean.newCDPSession(restore);
+        await virtual.send("WebAuthn.enable");
+        const other = await virtual.send("WebAuthn.addVirtualAuthenticator", {
+          options: {
+            protocol: "ctap2",
+            transport: "internal",
+            hasResidentKey: true,
+            hasUserVerification: true,
+            isUserVerified: true,
+            automaticPresenceSimulation: true,
+          },
+        });
+        await virtual.send("WebAuthn.addCredential", {
+          ...other,
+          credential: resident[0],
+        });
+        await restore.goto("https://localhost:8443/");
+        const press = (/** @type {string} */ name) =>
+          restore.getByRole("button", { name, exact: true }).click();
+        await press("Восстановить с сервера");
+        await restore.getByLabel("Квитанция", { exact: true }).fill(receipt);
+        if (process.env.MTL_SHOTS)
+          await restore.screenshot({
+            path: process.env.MTL_SHOTS + "/restore.png",
+            fullPage: true,
+          });
+        await restore.getByLabel("Код восстановления").fill("A".repeat(43));
+        await restore
+          .getByLabel(/Новый локальный пароль/)
+          .fill("restored-wallet-pass");
+        await press("Восстановить на устройстве");
+        await restore.getByText(/Проверьте код, квитанцию/).waitFor();
+        assert.equal(
+          await restore.evaluate(
+            () =>
+              Object.keys(localStorage).filter((k) =>
+                k.startsWith("mtl-test-v1/"),
+              ).length,
+          ),
+          0,
+        );
+        await restore.getByLabel("Код восстановления").fill(recovery);
+        await restore
+          .getByLabel(/Новый локальный пароль/)
+          .fill("restored-wallet-pass");
+        await press("Восстановить на устройстве");
+        await restore
+          .getByLabel("Локальный пароль", { exact: true })
+          .fill("restored-wallet-pass");
+        await press("Открыть");
+        await restore.getByText("ЛОКАЛЬНЫЙ · ОТКРЫТ").waitFor();
+        assert.equal(
+          await restore.getByLabel("Аккаунт").inputValue(),
+          observed.publicKey(),
+        );
+        assert.equal((await clean.cookies()).length, 0);
+        await click("Закрыть");
+        await click("Копии на сервере");
+        await click("Удалить серверную копию");
+        await click("Подтвердить удаление с Passkey");
+        await page.getByText("Копия удалена").waitFor();
+        await press("+ Добавить");
+        const denied = restore.waitForResponse((r) =>
+          r.url().endsWith("/backups/download"),
+        );
+        await press("Восстановить с сервера");
+        assert.equal((await denied).status(), 403);
+        await clean.close();
+        assert.equal(leaked, false);
+        await click("Закрыть");
+        console.log(
+          "Clean profile recovery, wrong code, deletion and network checks OK",
+        );
+      }
       await click("Удалить с устройства");
       await page.getByLabel("Текущий пароль").fill(pass);
       await page.getByLabel("Введите УДАЛИТЬ").fill("УДАЛИТЬ");

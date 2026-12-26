@@ -1,3 +1,4 @@
+import { pack } from "./container";
 import { address, check, key, PaymentError, review, sign } from "./domain";
 import { seal, openBox, prf } from "./vault";
 import { balance, build, history, submit } from "./network";
@@ -267,6 +268,19 @@ export function wallet() {
       const box = await seal(current(a), secret, "prf");
       current(a);
       localStorage.setItem("device/" + a, JSON.stringify({ id, box }));
+    },
+    async container(
+      a: string,
+      pass: string,
+      code: string,
+      owner: string,
+      device: string,
+    ) {
+      const token = generation;
+      await authorize(a, pass);
+      const box = await pack(current(a), code, owner, device);
+      check(token === generation);
+      return box;
     },
     async backup(a: string, recovery: string) {
       if (recovery.length < 12 || recovery.length > 256)

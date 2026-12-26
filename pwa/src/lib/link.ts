@@ -3,12 +3,12 @@ import { check, review, PaymentError } from "./domain";
 import { get, set } from "idb-keyval";
 const storage = "testnet-installation-v1";
 type Binding = { key: CryptoKey; device: string; count: number };
-const encode = (bytes: ArrayBuffer) =>
+export const encode = (bytes: ArrayBuffer) =>
   btoa(String.fromCharCode(...new Uint8Array(bytes)))
     .replaceAll("+", "-")
     .replaceAll("/", "_")
     .replace(/=+$/, "");
-const decode = (s: string) =>
+export const decode = (s: string) =>
   Uint8Array.from(atob(s.replaceAll("-", "+").replaceAll("_", "/")), (c) =>
     c.charCodeAt(0),
   );
@@ -111,7 +111,7 @@ export type Grant = {
   capabilities: string[];
   version: number;
 };
-async function api(
+export async function api(
   path: string,
   body?: object,
   headers: Record<string, string> = {},
@@ -132,7 +132,11 @@ async function api(
   if (!response.ok) throw Error(String(response.status));
   return response.json();
 }
-async function signRequest(binding: Binding, action: string, nonce: string) {
+export async function signRequest(
+  binding: Binding,
+  action: string,
+  nonce: string,
+) {
   return encode(
     await crypto.subtle.sign(
       { name: "ECDSA", hash: "SHA-256" },
@@ -155,14 +159,16 @@ export async function login() {
     credential: await assertion(challenge, credential),
   });
 }
-async function assertion(challenge: string, credential: string) {
+export async function assertion(challenge: string, credential?: string) {
   const c = (await navigator.credentials.get({
     publicKey: {
       challenge: decode(challenge),
       rpId: "localhost",
       userVerification: "required",
       timeout: 60000,
-      allowCredentials: [{ type: "public-key", id: decode(credential) }],
+      allowCredentials: credential
+        ? [{ type: "public-key", id: decode(credential) }]
+        : [],
     },
   })) as PublicKeyCredential;
   const response = c.response as AuthenticatorAssertionResponse;
