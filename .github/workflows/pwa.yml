@@ -1,0 +1,34 @@
+name: PWA Testnet
+on:
+  pull_request:
+    paths: ['pwa/**', '.github/workflows/pwa.yml', 'justfile']
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  test:
+    runs-on: ubuntu-24.04
+    defaults:
+      run:
+        working-directory: pwa
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24.19.0
+      - run: npm install -g pnpm@11.23.0 --ignore-scripts
+      - run: pnpm install --frozen-lockfile --ignore-scripts
+      - run: pnpm exec playwright install --with-deps chromium
+      - run: pnpm exec vitest run && pnpm exec vite build
+      - run: pnpm exec svelte-check && pnpm exec prettier --check src *.ts kit.js
+      - run: pnpm exec playwright test
+      - run: find build -type f -print0 | sort -z | xargs -0 sha256sum > SHA256SUMS
+      - uses: actions/upload-artifact@v4
+        with:
+          name: testnet
+          path: |
+            pwa/build/
+            pwa/SHA256SUMS
+      - run: pnpm audit --audit-level high

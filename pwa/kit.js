@@ -1,0 +1,18 @@
+import adapter from "@sveltejs/adapter-static";
+/** @type {{kit:NonNullable<Parameters<typeof import("@sveltejs/kit/vite").sveltekit>[0]>}} */
+export default {
+  kit: {
+    adapter: adapter(),
+    csp: {
+      mode: "hash",
+      directives: {
+        "default-src": ["self"],
+        "script-src": ["self", "wasm-unsafe-eval"],
+        "img-src": ["self", "data:"],
+        "connect-src": ["self", "https://horizon-testnet.stellar.org"],
+        "object-src": ["none"],
+        "base-uri": ["none"],
+      },
+    },
+  },
+};

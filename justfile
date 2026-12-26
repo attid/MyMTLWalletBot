@@ -93,3 +93,15 @@ finish-task plan_name:
 check: fmt lint test arch-test
 
 check-fast: lint test-fast arch-test
+
+pwa-test:
+    cd pwa && pnpm exec vitest run
+
+pwa-build-testnet:
+    cd pwa && pnpm exec vite build
+
+pwa-e2e: pwa-build-testnet
+    cd pwa && pnpm exec playwright test
+
+pwa-check: pwa-test pwa-e2e
+    cd pwa && pnpm exec svelte-check && pnpm exec prettier --check src *.ts kit.js
