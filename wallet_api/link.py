@@ -216,6 +216,9 @@ def register(role):
         app.post("/internal/link")(bot)
     elif role == "device":
         initialize()
+        from sessions import install
+
+        install(app, store)
         app.post("/v1/link/start")(start)
         app.post("/v1/link/status")(status)
         app.post("/v1/link/finish")(finish)

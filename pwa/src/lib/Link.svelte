@@ -1,6 +1,70 @@
 <script lang="ts">
   import { onMount } from "svelte";
-  import { available, existing, startLink } from "./link";
+
+  import {
+    available,
+    existing,
+    startLink,
+    login,
+    session,
+    type Grant,
+  } from "./link";
+  let {
+    show,
+    registered = $bindable(false),
+    change,
+  }: {
+    show: boolean;
+    registered: boolean;
+    change: (rows: Grant[], focus: boolean) => Promise<void>;
+  } = $props();
+  let active = $state(false),
+    waiting = $state(false),
+    liveCount = $state(0),
+    expiry = 0,
+    revision = 0;
+  let timer: ReturnType<typeof setTimeout>;
+  let channel: BroadcastChannel | undefined;
+  async function clear() {
+    revision++;
+    clearTimeout(timer);
+    active = false;
+    await change([], false);
+  }
+  async function load(focus = false) {
+    const version = ++revision;
+    const { wallets, expiresIn } = await session("wallets");
+    if (version !== revision) return;
+    active = true;
+    liveCount = wallets.length;
+    expiry = Date.now() + expiresIn * 1000;
+    clearTimeout(timer);
+    timer = setTimeout(() => void clear(), expiresIn * 1000);
+    await change(wallets, focus);
+  }
+  async function access(action: "login" | "logout" | "refresh") {
+    waiting = true;
+    message = "";
+    try {
+      if (action === "logout") {
+        await session("logout");
+        channel?.postMessage("logout");
+        await clear();
+      } else {
+        if (action === "login") await login();
+        await load(action === "login");
+      }
+    } catch (e) {
+      if (action !== "logout" || (e instanceof Error && e.message === "401"))
+        await clear();
+      message =
+        action === "logout"
+          ? "Не удалось подтвердить выход. Проверьте соединение."
+          : "Сеанс недоступен. Повторите вход с ключом доступа.";
+    } finally {
+      waiting = false;
+    }
+  }
   let enabled = $state(false),
     opened = $state(false),
     label = $state("Мой компьютер"),
@@ -8,15 +72,43 @@
     message = $state(""),
     count = $state(0);
   let pending = $state<Awaited<ReturnType<typeof startLink>>>();
+  $effect(() => {
+    registered = count > 0;
+  });
   onMount(() => {
+    const visible = () => {
+      if (!document.hidden && active) {
+        if (Date.now() >= expiry) void clear();
+        else if (!waiting) void load().catch(() => clear());
+      }
+    };
+    document.addEventListener("visibilitychange", visible);
+    if (typeof BroadcastChannel !== "undefined") {
+      channel = new BroadcastChannel("mtl-testnet-session");
+      channel.onmessage = () => void clear();
+    }
     void available()
       .then(async (ok) => {
         if (ok) {
           count = (await existing())?.count ?? 0;
           enabled = true;
+          if (count) {
+            waiting = true;
+            try {
+              await load();
+            } finally {
+              waiting = false;
+            }
+          }
         }
       })
       .catch(() => {});
+    return () => {
+      revision++;
+      clearTimeout(timer);
+      channel?.close();
+      document.removeEventListener("visibilitychange", visible);
+    };
   });
   async function act() {
     busy = true;
@@ -43,10 +135,26 @@
   }
 </script>
 
-{#if enabled}
+{#if enabled && (show || count)}
   <section>
-    {#if count}<b>Устройство зарегистрировано · {count}</b>
-      <p>Разрешён только просмотр. Список появится на следующем этапе.</p>
+    {#if count}
+      {#if active}
+        <div class="bar">
+          <b>Серверные · {liveCount}</b>
+          <button disabled={waiting} onclick={() => access("refresh")}>
+            Обновить
+          </button>
+          <button disabled={waiting} onclick={() => access("logout")}>
+            Выйти
+          </button>
+        </div>
+      {:else}
+        <b>Устройство зарегистрировано</b>
+        <button disabled={waiting} onclick={() => access("login")}>
+          Войти с Passkey
+        </button>
+      {/if}
+      {#if message}<p role="alert">{message}</p>{/if}
     {:else if !opened}<button onclick={() => (opened = true)}>
         Подключить Telegram
       </button>
@@ -134,5 +242,21 @@
   strong {
     font-size: 24px;
     letter-spacing: 2px;
+  }
+  .bar {
+    display: flex;
+    align-items: center;
+    flex-wrap: wrap;
+    gap: 4px;
+  }
+  .bar b {
+    margin-right: auto;
+    font-size: 14px;
+  }
+  .bar button {
+    background: #e1efee;
+    color: #12615e;
+    margin: 0;
+    padding: 10px 8px;
   }
 </style>

@@ -52,7 +52,7 @@ const sql = (input) =>
     input,
   );
 /** @param {string} rid */
-const bot = (rid) =>
+const bot = (rid, index = 0) =>
   run(
     [
       "run",
@@ -72,12 +72,23 @@ const bot = (rid) =>
     ],
     JSON.stringify([
       { rid, owner, action: "open" },
-      { rid, owner: owner + 1, action: "approve", ids: [String(owner)] },
+      {
+        rid,
+        owner: owner + 1,
+        action: "approve",
+        ids: [String(owner + index)],
+      },
       { rid, owner, action: "approve", ids: [String(owner + 2)] },
-      { rid, owner, action: "approve", ids: [String(owner)] },
-      { rid, owner, action: "approve", ids: [String(owner)] },
+      { rid, owner, action: "approve", ids: [String(owner + index)] },
+      { rid, owner, action: "approve", ids: [String(owner + index)] },
     ]),
   ).trim();
+const addresses = [
+  process.env.MTL_TEST_A || Keypair.random().publicKey(),
+  process.env.MTL_TEST_B || Keypair.random().publicKey(),
+  Keypair.random().publicKey(),
+];
+for (const address of addresses) Keypair.fromPublicKey(address);
 try {
   for (let n = 0; n < 3; n++)
     sql(
@@ -86,95 +97,215 @@ try {
         "," +
         (owner + (n === 2 ? 1 : 0)) +
         ",'" +
-        Keypair.random().publicKey() +
+        addresses[n] +
         "'," +
         (n % 2) +
         ",0);commit;",
     );
-  const page = await browser.newPage({ viewport: { width: 390, height: 844 } });
-  const cdp = await page.context().newCDPSession(page);
-  await cdp.send("WebAuthn.enable");
-  await cdp.send("WebAuthn.addVirtualAuthenticator", {
-    options: {
-      protocol: "ctap2",
-      transport: "internal",
-      hasResidentKey: true,
-      hasUserVerification: true,
-      isUserVerified: true,
-      automaticPresenceSimulation: true,
-    },
-  });
-  page.setDefaultTimeout(8000);
-  /** @param {string} name */
-  const click = (name) =>
-    page.getByRole("button", { name, exact: true }).click();
-  await page.goto("https://localhost:8443/");
-  await click("Подключить Telegram");
-  if (process.env.MTL_SHOTS)
-    await page.screenshot({ path: process.env.MTL_SHOTS + "/start.png" });
-  await click("Получить код");
-  const command = page.getByText(/^\/linkwallet /);
-  const rid = (await command.innerText()).split(" ")[1];
-  if (process.env.MTL_SHOTS)
-    await page.screenshot({ path: process.env.MTL_SHOTS + "/link.png" });
-  assert.match(rid, /^[\w-]{32}$/);
-  await click("Завершить подключение");
-  await page.getByText(/Сначала подтвердите/).waitFor();
-  assert.equal(bot(rid), "200\n403\n403\n200\n409");
-  await page.route("**/api/v1/link/finish", async (route) => {
-    const bad = route.request().postDataJSON();
-    bad.proof = "A".repeat(86);
-    const response = await page.evaluate(
+  for (const index of [0, 1]) {
+    const context = await browser.newContext({
+      viewport: { width: index ? 390 : 1040, height: 844 },
+    });
+    const page = await context.newPage();
+    const cdp = await page.context().newCDPSession(page);
+    await cdp.send("WebAuthn.enable");
+    await cdp.send("WebAuthn.addVirtualAuthenticator", {
+      options: {
+        protocol: "ctap2",
+        transport: "internal",
+        hasResidentKey: true,
+        hasUserVerification: true,
+        isUserVerified: true,
+        automaticPresenceSimulation: true,
+      },
+    });
+    page.setDefaultTimeout(8000);
+    /** @param {string} name */
+    const click = (name) =>
+      page.getByRole("button", { name, exact: true }).click();
+    await page.goto("https://localhost:8443/");
+    await click("Подключить Telegram");
+    if (process.env.MTL_SHOTS)
+      await page.screenshot({ path: process.env.MTL_SHOTS + "/start.png" });
+    await click("Получить код");
+    const command = page.getByText(/^\/linkwallet /);
+    const rid = (await command.innerText()).split(" ")[1];
+    if (process.env.MTL_SHOTS)
+      await page.screenshot({ path: process.env.MTL_SHOTS + "/link.png" });
+    assert.match(rid, /^[\w-]{32}$/);
+    await click("Завершить подключение");
+    await page.getByText(/Сначала подтвердите/).waitFor();
+    assert.equal(bot(rid, index), "200\n403\n403\n200\n409");
+    await page.route("**/api/v1/link/finish", async (route) => {
+      const bad = route.request().postDataJSON();
+      bad.proof = "A".repeat(86);
+      const response = await page.evaluate(
+        async (body) =>
+          (
+            await fetch("/api/v1/link/finish?check", {
+              method: "POST",
+              body: JSON.stringify(body),
+              headers: {
+                "Content-Type": "application/json",
+                "X-MTL-Client": "testnet",
+              },
+            })
+          ).status,
+        bad,
+      );
+      assert.equal(response, 403);
+      await route.continue();
+    });
+    const sent = page.waitForRequest((r) => r.url().endsWith("/link/finish"));
+    await click("Завершить подключение");
+    const body = (await sent).postData();
+    await page.getByText("Устройство зарегистрировано").waitFor();
+    if (process.env.MTL_SHOTS)
+      await page.screenshot({ path: process.env.MTL_SHOTS + "/done.png" });
+    await page.unroute("**/api/v1/link/finish");
+    const replay = await page.evaluate(
       async (body) =>
         (
-          await fetch("/api/v1/link/finish?check", {
+          await fetch("/api/v1/link/finish", {
             method: "POST",
-            body: JSON.stringify(body),
+            body,
             headers: {
               "Content-Type": "application/json",
               "X-MTL-Client": "testnet",
             },
           })
         ).status,
-      bad,
+      body,
     );
-    assert.equal(response, 403);
-    await route.continue();
-  });
-  const sent = page.waitForRequest((r) => r.url().endsWith("/link/finish"));
-  await click("Завершить подключение");
-  const body = (await sent).postData();
-  await page.getByText("Устройство зарегистрировано · 1").waitFor();
-  if (process.env.MTL_SHOTS)
-    await page.screenshot({ path: process.env.MTL_SHOTS + "/done.png" });
-  await page.unroute("**/api/v1/link/finish");
-  const replay = await page.evaluate(
-    async (body) =>
-      (
-        await fetch("/api/v1/link/finish", {
-          method: "POST",
-          body,
-          headers: {
-            "Content-Type": "application/json",
-            "X-MTL-Client": "testnet",
-          },
-        })
-      ).status,
-    body,
-  );
-  assert.equal(replay, 409);
-  await page.reload();
-  await page.getByText("Устройство зарегистрировано · 1").waitFor();
-  const grants = sql(
-    "set list on;select g.wallet_id,g.permission from wallet_device_access g join wallet_devices d on d.device_id=g.device_id where d.owner_id=" +
-      owner +
-      ";",
-  );
-  assert.match(grants, new RegExp("WALLET_ID\\s+" + owner + "\\s"));
-  assert.equal(grants.match(/WALLET_ID/g)?.length, 1);
-  assert.match(grants, /view/);
+    assert.equal(replay, 409);
+    await page.reload();
+    await page.getByText("Устройство зарегистрировано").waitFor();
+    const grants = sql(
+      "set list on;select g.wallet_id,g.permission from wallet_device_access g join wallet_devices d on d.device_id=g.device_id where d.owner_id=" +
+        owner +
+        ";",
+    );
+    assert.match(grants, new RegExp("WALLET_ID\\s+" + owner + "\\s"));
+    assert.equal(grants.match(/WALLET_ID/g)?.length, index + 1);
+    assert.match(grants, /view/);
+
+    const assertion = page.waitForRequest((r) =>
+      r.url().endsWith("/api/v1/session/finish"),
+    );
+    const signedIn = page.waitForResponse((r) =>
+      r.url().endsWith("/api/v1/wallets"),
+    );
+    await click("Войти с Passkey");
+    const response = await signedIn;
+    assert.equal(response.status(), 200);
+    const loginBody = (await assertion).postData();
+    assert.equal(
+      await page.evaluate(
+        async (body) =>
+          (
+            await fetch("/api/v1/session/finish", {
+              method: "POST",
+              headers: {
+                "Content-Type": "application/json",
+                "X-MTL-Client": "testnet",
+              },
+              body,
+            })
+          ).status,
+        loginBody,
+      ),
+      410,
+    );
+    const { wallets } = await response.json();
+    assert.deepEqual(
+      wallets.map(/** @param {{address:string}} w */ (w) => w.address),
+      [addresses[index]],
+    );
+    assert.deepEqual(wallets[0].capabilities, ["view"]);
+    const cookie = (await page.context().cookies()).find(
+      (c) => c.name === "__Host-mtl",
+    );
+    assert(cookie?.secure && cookie.httpOnly && cookie.sameSite === "Strict");
+    assert.equal(
+      await page.evaluate(async () => (await fetch("/api/v1/wallets")).status),
+      403,
+    );
+    await page.getByText("СЕРВЕР · ПРОСМОТР").waitFor();
+    await click("Настройки");
+    await page.getByLabel("Название").fill(index ? "Домашний" : "Рабочий");
+    await click("Сохранить");
+    const reopened = await page.context().newPage();
+    await reopened.goto("https://localhost:8443/");
+    await reopened.getByText("СЕРВЕР · ПРОСМОТР").waitFor({ timeout: 8000 });
+    await reopened.close();
+    await page.reload();
+    await page.getByText("СЕРВЕР · ПРОСМОТР").waitFor();
+    assert.match(
+      await page.locator("option:checked").innerText(),
+      index ? /Домашний/ : /Рабочий/,
+    );
+    assert.equal(await page.getByText("Перевод", { exact: true }).count(), 0);
+    if (!process.env.MTL_TEST_A)
+      await page.route("https://horizon-testnet.stellar.org/**", (r) =>
+        r.fulfill({
+          json: r.request().url().includes("transactions")
+            ? { _embedded: { records: [] } }
+            : {
+                account_id: addresses[index],
+                sequence: "1",
+                balances: [{ asset_type: "native", balance: "5.0000000" }],
+              },
+        }),
+      );
+    await click("Обновить баланс");
+    await page.getByText("Активы", { exact: true }).waitFor();
+    if (process.env.MTL_SHOTS)
+      await page.screenshot({
+        path: process.env.MTL_SHOTS + "/" + index + "wallet.png",
+        fullPage: true,
+      });
+    await click("История");
+    await click("Загрузить историю");
+    await page
+      .getByText(/Операций ·|Транзакций пока нет/)
+      .first()
+      .waitFor();
+    if (process.env.MTL_SHOTS)
+      await page.screenshot({
+        path: process.env.MTL_SHOTS + "/" + index + "history.png",
+        fullPage: true,
+      });
+    await click("+ Добавить");
+    await page.getByLabel(/Локальный пароль/).fill("temporary mixed profile");
+    await click("Создать кошелёк");
+    await page.getByLabel("Локальный пароль").waitFor();
+    assert.equal(await page.locator("select option").count(), 2);
+    await click("Выйти");
+    await page.getByText("Войти с Passkey").waitFor();
+    assert.equal(await page.locator("select option").count(), 1);
+    assert.equal(
+      await page.evaluate(async () => (await fetch("/api/v1/wallets")).status),
+      401,
+    );
+    await click("Войти с Passkey");
+    await page.getByText("СЕРВЕР · ПРОСМОТР").waitFor();
+    sql(
+      "update mymtlwalletbot set need_delete=1 where id=" +
+        (owner + index) +
+        ";commit;",
+    );
+    await click("Обновить");
+    await page.getByText("Серверные · 0").waitFor();
+    assert.equal(await page.locator("select option").count(), 1);
+    sql(
+      "update mymtlwalletbot set need_delete=0 where id=" +
+        (owner + index) +
+        ";commit;",
+    );
+    await context.close();
+  }
   console.log(
-    "Testnet pairing OK: virtual WebAuthn, mTLS approval, one read grant, foreign owner and replay rejected",
+    "Testnet: two devices, independent read grants, Passkey, session restore, logout and replay checks OK",
   );
 } finally {
   await browser.close();

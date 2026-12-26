@@ -116,6 +116,7 @@ export function wallet() {
     review,
     submit,
     history,
+    balance,
     build,
     PaymentError,
     assets: (a: string): Awaited<ReturnType<typeof balance>>["assets"] =>

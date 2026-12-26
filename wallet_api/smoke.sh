@@ -22,6 +22,7 @@ request -D - -o /dev/null "$root/api/v1/health" | grep -i '^cache-control: no-st
 code() { request -o /dev/null -w '%{http_code}' "$@"; }
 test "$(code -H 'Origin: https://foreign.invalid' "$root/api/v1/health")" = 403
 test "$(code -X POST "$root/api/v1/sign/confirm")" = 405
-test "$(code "$root/api/v1/wallets")" = 404
+expected=404; if [[ ${WALLET_LINKING:-0} == 1 ]]; then expected=401; fi
+test "$(code "$root/api/v1/wallets")" = "$expected"
 test "$(code "$root/api/v1/openapi.json")" = 404
 echo 'HTTPS, container isolation and disabled wallet endpoints OK'

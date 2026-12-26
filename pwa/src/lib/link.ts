@@ -101,3 +101,98 @@ export async function startLink(label: string) {
     },
   };
 }
+
+export type Grant = {
+  grantId: string;
+  address: string;
+  kind: "free" | "paid" | "watch";
+  capabilities: string[];
+  version: number;
+};
+async function api(
+  path: string,
+  body?: object,
+  headers: Record<string, string> = {},
+) {
+  const response = await fetch("/api/v1/" + path, {
+    method: body ? "POST" : "GET",
+    credentials: "same-origin",
+    redirect: "error",
+    cache: "no-store",
+    headers: {
+      "Content-Type": "application/json",
+      "X-MTL-Client": "testnet",
+      ...headers,
+    },
+    body: body ? JSON.stringify(body) : undefined,
+    signal: AbortSignal.timeout(10000),
+  });
+  if (!response.ok) throw Error(String(response.status));
+  return response.json();
+}
+async function signRequest(binding: Binding, action: string, nonce: string) {
+  return encode(
+    await crypto.subtle.sign(
+      { name: "ECDSA", hash: "SHA-256" },
+      binding.key,
+      new TextEncoder().encode(
+        ["mtl-testnet", action, binding.device, nonce].join("."),
+      ),
+    ),
+  );
+}
+export async function login() {
+  const binding = await existing();
+  if (!binding) throw Error("missing");
+  const { device } = binding;
+  const { challenge, credential } = await api("session/start", { device });
+  const c = (await navigator.credentials.get({
+    publicKey: {
+      challenge: decode(challenge),
+      rpId: "localhost",
+      userVerification: "required",
+      timeout: 60000,
+      allowCredentials: [{ type: "public-key", id: decode(credential) }],
+    },
+  })) as PublicKeyCredential;
+  const response = c.response as AuthenticatorAssertionResponse;
+  await api("session/finish", {
+    device,
+    challenge,
+    proof: await signRequest(binding, "login", challenge),
+    credential: {
+      id: c.id,
+      rawId: encode(c.rawId),
+      type: c.type,
+      response: {
+        clientDataJSON: encode(response.clientDataJSON),
+        authenticatorData: encode(response.authenticatorData),
+        signature: encode(response.signature),
+        userHandle: response.userHandle ? encode(response.userHandle) : null,
+      },
+    },
+  });
+}
+export async function session(action: "wallets" | "logout") {
+  const binding = await existing();
+  if (!binding) throw Error("missing");
+  const { nonce } = await api("session/challenge", { action });
+  const headers = {
+    "X-MTL-Nonce": nonce,
+    "X-MTL-Proof": await signRequest(binding, action, nonce),
+  };
+  if (action === "logout") {
+    await api("session/logout", {}, headers);
+    return { wallets: [], expiresIn: 0 };
+  }
+  return (await api("wallets", undefined, headers)) as {
+    wallets: Grant[];
+    expiresIn: number;
+  };
+}
+export const alias = (g: Grant) =>
+  localStorage.getItem("alias/" + g.grantId) ||
+  { free: "Бесплатный", paid: "Платный", watch: "Наблюдение" }[g.kind];
+export function renameGrant(g: Grant, name: string) {
+  localStorage.setItem("alias/" + g.grantId, name.trim().slice(0, 32));
+}

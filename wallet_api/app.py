@@ -1,4 +1,4 @@
-"""Public Testnet metadata only. No wallet, database or signing credentials."""
+"""Public Testnet interface. Only the device service accesses the registry."""
 
 import os
 import ssl
@@ -20,6 +20,7 @@ def create_app(network: str) -> FastAPI:
 
     enabled = os.getenv("WALLET_LINKING") == "1"
     paths = {"/v1/link/start", "/v1/link/status", "/v1/link/finish"}
+    paths.update("/v1/session/" + a for a in ("start", "finish", "challenge", "logout"))
 
     @api.middleware("http")
     async def restrict(request: Request, call_next):
@@ -63,23 +64,44 @@ def create_app(network: str) -> FastAPI:
         tls = ssl.create_default_context(cafile="/tls/ca.pem")
         tls.load_cert_chain("/tls/cert.pem", "/tls/key.pem")
 
-        @api.post("/v1/link/{action}")
-        async def relay(action: str, request: Request):
+        async def relay(request: Request):
+            path = request.url.path
+            if path not in paths and path != "/v1/wallets":
+                return JSONResponse({"code": "missing"}, status_code=404)
+            headers = {"Content-Type": "application/json"}
+            for name in ("x-mtl-proof", "x-mtl-nonce"):
+                if name in request.headers:
+                    headers[name] = request.headers[name]
+            cookie = request.cookies.get("__Host-mtl", "")
+            if (
+                cookie
+                and len(cookie) == 43
+                and all(c.isalnum() or c in "-_" for c in cookie)
+                and cookie.isascii()
+            ):
+                headers["Cookie"] = "__Host-mtl=" + cookie
             try:
                 async with httpx.AsyncClient(verify=tls, trust_env=False) as client:
-                    result = await client.post(
-                        "https://link-device:8443/v1/link/" + action,
+                    result = await client.request(
+                        request.method,
+                        "https://link-device:8443" + path,
                         content=await request.body(),
-                        headers={"Content-Type": "application/json"},
+                        headers=headers,
                     )
                 if result.status_code != 200:
                     return JSONResponse(
-                        {"code": "link_failed"}, status_code=result.status_code
+                        {"code": "request_failed"}, status_code=result.status_code
                     )
-                return result.json()
+                response = JSONResponse(result.json())
+                if "set-cookie" in result.headers:
+                    response.headers["set-cookie"] = result.headers["set-cookie"]
+                return response
             except httpx.HTTPError:
                 return JSONResponse({"code": "unavailable"}, status_code=503)
 
+        for path in paths:
+            api.post(path)(relay)
+        api.get("/v1/wallets")(relay)
     return api
 
 

@@ -3,6 +3,29 @@
   import { wallet } from "../lib/wallet";
   import Security from "../lib/Security.svelte";
   import Link from "../lib/Link.svelte";
+
+  import { alias, renameGrant, type Grant } from "../lib/link";
+  let grants = $state<Grant[]>([]),
+    remote = $state<Grant>();
+  async function change(rows: Grant[], focus: boolean) {
+    grants = rows;
+    const selected =
+      remote &&
+      rows.find((g) => g.grantId === remote?.grantId && g.address === a);
+    if (selected && !focus) {
+      remote = selected;
+      return;
+    }
+    if (remote || focus || !a) {
+      if (rows.length) await select(rows[0].address, rows[0]);
+      else if (remote) {
+        remote = undefined;
+        await removed();
+        status = "";
+      }
+    }
+  }
+  let registered = $state(false);
   const w = wallet();
   let accounts = $state<string[]>([]),
     a = $state(""),
@@ -28,6 +51,15 @@
     records = $state<Awaited<ReturnType<typeof w.history>>>([]),
     loaded = $state(false);
   async function refresh() {
+    if (remote) {
+      const grant = remote.grantId;
+      const b = await w.balance(a);
+      if (remote?.grantId === grant) {
+        cache = b.value + " XLM · " + b.date;
+        assets = b.assets;
+      }
+      return;
+    }
     await w.refresh(a);
     cache = w.cached(a);
     assets = w.assets(a);
@@ -59,6 +91,7 @@
     assets = [];
     verified = null;
     if (accounts.length) await select(accounts[0]);
+    else if (grants.length) await select(grants[0].address, grants[0]);
     else {
       mode = "Создать";
       navigate("Добавить");
@@ -110,17 +143,18 @@
       busy = false;
     }
   }
-  async function select(id: string) {
+  async function select(id: string, grant?: Grant) {
+    remote = grant;
     lock();
     accounts = w.list();
     a = id;
     seconds = w.timeout(id);
     verified = w.verified(id);
-    name = w.name(id);
+    name = grant ? alias(grant) : w.name(id);
     enrolled = w.enrolled(id);
-    watch = w.readonly(a);
-    cache = w.cached(a);
-    assets = w.assets(a);
+    watch = !!grant || w.readonly(a);
+    cache = grant ? "Нет данных" : w.cached(a);
+    assets = grant ? [] : w.assets(a);
     records = [];
     loaded = false;
     qr = await w.qr(a);
@@ -263,11 +297,21 @@
         Нет сети · доступны сохранённые данные и локальная подпись
       </aside>{/if}
     <div role="status">{busy ? "Подождите…" : status}</div>
-    {#if screen === "Добавить" || screen === "Настройки"}<Link />{/if}
+    <Link
+      bind:registered
+      show={screen === "Добавить" || screen === "Настройки"}
+      {change}
+    />
     {#if screen === "Добавить"}
       <section>
         <small>MTL · STELLAR</small>
-        <h1>{a ? "Добавить кошелёк" : "Ваш первый кошелёк"}</h1>
+        <h1>
+          {a
+            ? "Добавить кошелёк"
+            : registered
+              ? "Локальный кошелёк"
+              : "Ваш первый кошелёк"}
+        </h1>
         <p>
           Только для тестовой сети. Используйте тестовые ключи без реальных
           средств.
@@ -338,18 +382,23 @@
       <div class="row">
         <select
           aria-label="Аккаунт"
-          value={a}
+          value={remote?.grantId ?? a}
           onchange={(e) => {
             const id = e.currentTarget.value;
-            run(() => select(id));
+            const grant = grants.find((g) => g.grantId === id);
+            run(() => select(grant?.address ?? id, grant));
           }}
         >
           {#each accounts as id}<option value={id}>
-              {id === a ? name : w.name(id)} · {id.slice(0, 5)}…{id.slice(-5)} · {w.readonly(
-                id,
-              )
-                ? "Просмотр"
-                : "Локальный"}
+              {!remote && id === a ? name : w.name(id)} · {id.slice(
+                0,
+                5,
+              )}…{id.slice(-5)} · {w.readonly(id) ? "Просмотр" : "Локальный"}
+            </option>{/each}
+          {#each grants as grant}<option value={grant.grantId}>
+              {grant.grantId === remote?.grantId ? name : alias(grant)} · {short(
+                grant.address,
+              )} · Сервер
             </option>{/each}
         </select>
         <button
@@ -364,12 +413,21 @@
       </div>
       {#if screen === "Кошельки"}
         <article>
+          {#if remote}<div class="server-name">
+              {name} · {remote.kind === "free"
+                ? "бесплатный"
+                : remote.kind === "paid"
+                  ? "платный"
+                  : "наблюдение"}
+            </div>{/if}
           <small>
-            {watch
-              ? "ТОЛЬКО ПРОСМОТР"
-              : ready
-                ? "ЛОКАЛЬНЫЙ · ОТКРЫТ"
-                : "ЛОКАЛЬНЫЙ · ЗАКРЫТ"}
+            {remote
+              ? "СЕРВЕР · ПРОСМОТР"
+              : watch
+                ? "ТОЛЬКО ПРОСМОТР"
+                : ready
+                  ? "ЛОКАЛЬНЫЙ · ОТКРЫТ"
+                  : "ЛОКАЛЬНЫЙ · ЗАКРЫТ"}
           </small>
           <h1>{cache.split(" · ")[0]}</h1>
           {#if cache.includes(" · ")}<time>
@@ -422,7 +480,10 @@
           <button
             onclick={() =>
               run(async () => {
-                records = await w.history(a);
+                const id = a;
+                const next = await w.history(id);
+                if (id !== a) return;
+                records = next;
                 loaded = true;
               })}
           >
@@ -490,8 +551,13 @@
             disabled={!name.trim()}
             onclick={() =>
               run(() => {
-                w.rename(a, name);
-                name = w.name(a);
+                if (remote) {
+                  renameGrant(remote, name);
+                  name = alias(remote);
+                } else {
+                  w.rename(a, name);
+                  name = w.name(a);
+                }
                 status = "Название сохранено";
               })}
           >
@@ -510,21 +576,24 @@
           {#if ready}<button onclick={() => navigate("Резервная копия")}>
               Резервная копия
             </button>{/if}
-          <Security
-            {w}
-            {a}
-            {watch}
-            {ready}
-            {run}
-            {removed}
-            {verified}
-            bind:seconds
-            bind:enrolled
-            lock={(message) => {
-              lock();
-              status = message;
-            }}
-          />
+          {#if remote}<p>
+              Название хранится на этом устройстве. Доступны баланс, история и
+              получение средств. Серверная подпись отключена.
+            </p>{:else}<Security
+              {w}
+              {a}
+              {watch}
+              {ready}
+              {run}
+              {removed}
+              {verified}
+              bind:seconds
+              bind:enrolled
+              lock={(message) => {
+                lock();
+                status = message;
+              }}
+            />{/if}
         </section>
       {:else if ready && screen === "Перевод"}<section>
           {#if !draft}
@@ -746,7 +815,7 @@
       {/if}
     {/if}
   </fieldset>
-  <footer>Stellar Testnet · B4.3 · Только тестовые средства</footer>
+  <footer>Stellar Testnet · B4.4 · Только тестовые средства</footer>
 </main>
 
 <style>
@@ -1003,5 +1072,10 @@
     .modes button {
       margin: 0;
     }
+  }
+  .server-name {
+    font-weight: 650;
+    max-width: 75%;
+    margin-bottom: 4px;
   }
 </style>

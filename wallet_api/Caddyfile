@@ -21,7 +21,6 @@ https://localhost:8443 {
         }
         reverse_proxy api:8080 {
             header_down -Cache-Control
-            header_up -Cookie
             header_up -Authorization
         }
     }
