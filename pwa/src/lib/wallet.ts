@@ -128,6 +128,51 @@ export function wallet() {
     qr: (a: string) => QR.toDataURL(address(a)),
     watch: (a: string) => add(address(a), "watch"),
     readonly: (a: string) => localStorage.getItem(prefix + a) === "watch",
+    async attach(
+      a: string,
+      input: string | File,
+      password: string,
+      recovery = "",
+    ) {
+      const token = generation;
+      const slot = prefix + address(a);
+      const previous = localStorage.getItem(slot);
+      if (previous !== null && previous !== "watch")
+        throw new PaymentError("Ключ уже есть на устройстве.");
+      let k: ReturnType<typeof key>;
+      if (typeof input === "string") {
+        if (!input.trim()) throw new PaymentError("Введите тестовый секрет.");
+        try {
+          k = key(input.trim());
+        } catch {
+          throw new PaymentError("Проверьте тестовый секрет Stellar.");
+        }
+      } else {
+        if (input.size >= 1024)
+          throw new PaymentError("Выберите файл копии MTL.");
+        if (password === recovery)
+          throw new PaymentError(
+            "Пароли копии и устройства должны отличаться.",
+          );
+        k = await openBox(await input.text(), recovery, "backup").catch(() => {
+          throw new PaymentError(
+            "Неверный пароль копии или повреждённый файл.",
+          );
+        });
+      }
+      if (k.publicKey() !== a)
+        throw new PaymentError(
+          "Ключ принадлежит другому адресу. Проверьте выбранный кошелёк.",
+        );
+      const box = await seal(k, password, "local");
+      const verified = await openBox(box, password, "local");
+      check(
+        verified.publicKey() === a &&
+          generation === token &&
+          localStorage.getItem(slot) === previous,
+      );
+      localStorage.setItem(slot, box);
+    },
     async create(secret: string, password: string, file?: File, recovery = "") {
       if (file) check(file.size < 1024 && password !== recovery);
       const k = file

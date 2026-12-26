@@ -312,3 +312,61 @@ test("simulated PRF enrollment, device unlock and removal", async ({
   await click("Открыть");
   await expect(page.getByText("Перевод", { exact: true })).toBeVisible();
 });
+test("upgrade a watched address from a matching backup only", async ({
+  page,
+}) => {
+  const k = key(),
+    a = k.publicKey(),
+    pass = "my-local-password",
+    recovery = "backup-only-test";
+  const click = (name: string) =>
+    page.getByRole("button", { name, exact: true }).click();
+  await page.goto("/");
+  await click("Наблюдение");
+  await page.getByLabel("Наблюдение").fill(a);
+  await click("Наблюдать");
+  await click("Настройки");
+  await page.getByLabel("Название").fill("Накопления");
+  await click("Сохранить");
+  await click("Кошельки");
+  await click("Добавить ключ на устройстве");
+  await expect(page.locator("code")).toHaveText(a);
+  await page.getByLabel("Тестовый секрет").fill(k.secret());
+  await click("Отмена");
+  await click("Добавить ключ на устройстве");
+  await expect(page.getByLabel("Тестовый секрет")).toHaveValue("");
+  await click("Из копии");
+  for (const candidate of [key(), k]) {
+    await page.getByLabel("Файл").setInputFiles({
+      name: "mtl.json",
+      mimeType: "application/json",
+      buffer: Buffer.from(await seal(candidate, recovery, "backup")),
+    });
+    await page.getByLabel("Пароль копии").fill(recovery);
+    await page.getByLabel(/Локальный пароль/).fill(pass);
+    await click("Сохранить ключ на устройстве");
+    if (candidate !== k) {
+      await expect(page.getByRole("status")).toContainText("другому адресу");
+      expect(
+        await page.evaluate((a) => localStorage.getItem("mtl-test-v1/" + a), a),
+      ).toBe("watch");
+    }
+  }
+  await expect(page.getByText("ЛОКАЛЬНЫЙ · ЗАКРЫТ")).toBeVisible();
+  await page.reload();
+  await expect(page.locator("option:checked")).toContainText("Накопления");
+  await expect(page.locator("select option")).toHaveCount(1);
+  await page.getByLabel("Локальный пароль").fill(pass);
+  await click("Открыть");
+  await expect(page.getByRole("button", { name: "Перевод" })).toBeVisible();
+  await click("Перевод");
+  await page
+    .getByLabel("XDR", { exact: true })
+    .fill(payment(a, "10", key().publicKey(), "1"));
+  await click("Проверить XDR");
+  await click("Подтвердить и подписать");
+  await expect(page.getByLabel("Подписанный XDR")).not.toHaveValue("");
+  expect(await page.evaluate(() => JSON.stringify(localStorage))).not.toContain(
+    k.secret(),
+  );
+});

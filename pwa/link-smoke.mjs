@@ -98,9 +98,10 @@ const bot = (rid, index = 0, requests = undefined) =>
       ],
     ),
   ).trim();
+const observed = Keypair.random();
 const addresses = [
   process.env.MTL_TEST_A || Keypair.random().publicKey(),
-  process.env.MTL_TEST_B || Keypair.random().publicKey(),
+  process.env.MTL_TEST_B || observed.publicKey(),
   Keypair.random().publicKey(),
 ];
 for (const address of addresses) Keypair.fromPublicKey(address);
@@ -114,8 +115,8 @@ try {
         ",'" +
         addresses[n] +
         "'," +
-        (n % 2) +
-        ",0);commit;",
+        (n === 1 && !process.env.MTL_TEST_A ? "0,10" : (n % 2) + ",0") +
+        ");commit;",
     );
   for (const index of [0, 1, 2]) {
     const pay = transfer && index === 1;
@@ -301,6 +302,68 @@ try {
         path: process.env.MTL_SHOTS + "/" + index + "wallet.png",
         fullPage: true,
       });
+    if (index === 1 && !process.env.MTL_TEST_A) {
+      assert.equal(wallets[0].kind, "watch");
+      const secret = observed.secret(),
+        pass = "watch-local-only";
+      let leaked = false;
+      page.on("request", (request) => {
+        const data = request.url() + (request.postData() ?? "");
+        if (data.includes(secret) || data.includes(pass)) leaked = true;
+      });
+      const shot = async (/** @type {string} */ name) => {
+        if (process.env.MTL_SHOTS)
+          await page.screenshot({
+            path: process.env.MTL_SHOTS + "/" + name + ".png",
+            fullPage: true,
+          });
+      };
+      await shot("telegram");
+      await click("Добавить ключ на устройстве");
+      await shot("attach");
+      assert.equal(await page.locator("code").innerText(), addresses[index]);
+      for (const candidate of [Keypair.random().secret(), secret]) {
+        await page.getByLabel("Тестовый секрет").fill(candidate);
+        await page.getByLabel(/Локальный пароль/).fill(pass);
+        await click("Сохранить ключ на устройстве");
+        if (candidate !== secret) {
+          await page.getByText(/другому адресу/).waitFor();
+          assert.equal(
+            await page.evaluate(
+              (a) => localStorage.getItem("mtl-test-v1/" + a),
+              addresses[index],
+            ),
+            null,
+          );
+        }
+      }
+      await page.getByText("ЛОКАЛЬНЫЙ · ЗАКРЫТ").waitFor();
+      assert.equal(await page.locator("select option").count(), 2);
+      await page.getByLabel("Аккаунт").selectOption(wallets[0].grantId);
+      await click("Перейти к локальному кошельку");
+      await page.getByLabel("Локальный пароль").fill(pass);
+      await click("Открыть");
+      await page.getByText("ЛОКАЛЬНЫЙ · ОТКРЫТ").waitFor();
+      await page.getByText("5.0000000 XLM", { exact: true }).waitFor();
+      await shot("local");
+      assert.equal(leaked, false);
+      await click("Настройки");
+      await click("Удалить с устройства");
+      await page.getByLabel("Текущий пароль").fill(pass);
+      await page.getByLabel("Введите УДАЛИТЬ").fill("УДАЛИТЬ");
+      await click("Подтвердить удаление");
+      await page.getByText(label).waitFor();
+      await page.getByText("Добавить ключ на устройстве").waitFor();
+      assert.equal(await page.locator("select option").count(), 1);
+      assert.match(
+        sql(
+          "set list on;select use_pin from mymtlwalletbot where id=" +
+            (owner + index) +
+            ";",
+        ),
+        /USE_PIN\s+10/,
+      );
+    }
     if (pay) {
       assert.equal(addresses[1], process.env.TESTNET_SIGNER);
       await click("Перевод");

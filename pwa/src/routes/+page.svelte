@@ -147,6 +147,7 @@
     }
   }
   async function select(id: string, grant?: Grant) {
+    const sameAddress = id === a;
     remote = grant;
     lock();
     accounts = w.list();
@@ -156,8 +157,10 @@
     name = grant ? alias(grant) : w.name(id);
     enrolled = w.enrolled(id);
     watch = !!grant || w.readonly(a);
-    cache = grant ? "Нет данных" : w.cached(a);
-    assets = grant ? [] : w.assets(a);
+    if (!sameAddress) {
+      cache = grant ? "Нет данных" : w.cached(a);
+      assets = grant ? [] : w.assets(a);
+    }
     records = [];
     loaded = false;
     qr = await w.qr(a);
@@ -219,6 +222,11 @@
     draft = undefined;
     signed = raw = "";
   }
+  const attaching = $derived(screen === "Добавить ключ");
+  const hasKey = $derived(accounts.includes(a) && !w.readonly(a));
+  const telegramWatch = $derived(
+    grants.some((g) => g.address === a && g.kind === "watch"),
+  );
   async function add() {
     if (mode === "Наблюдение") {
       await select(await w.watch(to));
@@ -226,6 +234,21 @@
     }
     if (password.length < 12) {
       status = "Введите локальный пароль от 12 символов.";
+      return;
+    }
+    if (attaching) {
+      const id = a;
+      if (!watch || (remote && remote.kind !== "watch")) return;
+      const input = mode === "Импорт" ? secret : files?.[0];
+      if (!input) return;
+      try {
+        await w.attach(id, input, password, recovery);
+      } finally {
+        secret = password = recovery = "";
+        files = undefined;
+      }
+      await select(id);
+      status = "Ключ сохранён на устройстве. Откройте кошелёк для подписи.";
       return;
     }
     const id = await w.create(
@@ -305,27 +328,37 @@
       show={screen === "Добавить" || screen === "Настройки"}
       {change}
     />
-    {#if screen === "Добавить"}
+    {#if screen === "Добавить" || attaching}
       <section>
-        <small>MTL · STELLAR</small>
-        <h1>
-          {a
-            ? "Добавить кошелёк"
-            : registered
-              ? "Локальный кошелёк"
-              : "Ваш первый кошелёк"}
-        </h1>
-        <p>
-          Только для тестовой сети. Используйте тестовые ключи без реальных
-          средств.
-        </p>
+        {#if attaching}
+          <small>ЛОКАЛЬНАЯ ПОДПИСЬ</small>
+          <h2>Добавить ключ</h2>
+          <b>{name}</b><code>{a}</code>
+          <p>
+            Введите секрет именно этого адреса или восстановите его из копии
+            MTL. Ключ останется в этом браузере. Используйте только Testnet.
+          </p>
+        {:else}
+          <small>MTL · STELLAR</small>
+          <h1>
+            {a
+              ? "Добавить кошелёк"
+              : registered
+                ? "Локальный кошелёк"
+                : "Ваш первый кошелёк"}
+          </h1>
+          <p>
+            Только для тестовой сети. Используйте тестовые ключи без реальных
+            средств.
+          </p>
+        {/if}
         <nav class="modes">
-          {#each modes as m}<button
+          {#each attaching ? modes.slice(1, 3) : modes as m}<button
               class={{ active: mode === m }}
               onclick={() => {
                 mode = m;
                 to = "";
-                navigate("Добавить");
+                navigate(screen);
               }}
             >
               {m}
@@ -373,13 +406,21 @@
             (mode === "Из копии" && !files?.length)}
           onclick={() => run(add)}
         >
-          {[
-            "Создать кошелёк",
-            "Импорт ключа",
-            "Восстановить с новым локальным паролем",
-            "Наблюдать",
-          ][modes.indexOf(mode)]}
+          {attaching
+            ? "Сохранить ключ на устройстве"
+            : [
+                "Создать кошелёк",
+                "Импорт ключа",
+                "Восстановить с новым локальным паролем",
+                "Наблюдать",
+              ][modes.indexOf(mode)]}
         </button>
+        {#if attaching}<button
+            class="secondary"
+            onclick={() => navigate("Кошельки")}
+          >
+            Отмена
+          </button>{/if}
       </section>
     {:else if a}
       <div class="row">
@@ -465,6 +506,31 @@
               </button>{/if}
           </div>
         </article>
+        {#if remote?.kind === "watch" || (!remote && watch)}
+          <section>
+            <b>Подпись на этом устройстве</b>
+            {#if remote}<p>
+                В Telegram останутся наблюдение и уведомления. Отзыв устройства
+                не удалит локальный ключ.
+              </p>{/if}
+            {#if hasKey}
+              <button onclick={() => run(() => select(a))}>
+                Перейти к локальному кошельку
+              </button>
+            {:else}
+              <button
+                onclick={() => {
+                  mode = "Импорт";
+                  navigate("Добавить ключ");
+                }}
+              >
+                Добавить ключ на устройстве
+              </button>
+            {/if}
+          </section>
+        {:else if !remote && telegramWatch}
+          <p>Telegram · наблюдение. Подпись · это устройство.</p>
+        {/if}
         {#if assets.length}
           <section>
             <h2>Активы</h2>
@@ -850,7 +916,7 @@
       {/if}
     {/if}
   </fieldset>
-  <footer>Stellar Testnet · B4.6 · Только тестовые средства</footer>
+  <footer>Stellar Testnet · B4.7a · Только тестовые средства</footer>
 </main>
 
 <style>
