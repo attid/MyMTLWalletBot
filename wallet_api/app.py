@@ -19,8 +19,11 @@ def create_app(network: str) -> FastAPI:
     )
 
     enabled = os.getenv("WALLET_LINKING") == "1"
+    signing = enabled and bool(os.getenv("TESTNET_SIGNER"))
     paths = {"/v1/link/start", "/v1/link/status", "/v1/link/finish"}
     paths.update("/v1/session/" + a for a in ("start", "finish", "challenge", "logout"))
+    if signing:
+        paths.update({"/v1/sign/prepare", "/v1/sign/confirm", "/v1/sign/status"})
 
     @api.middleware("http")
     async def restrict(request: Request, call_next):
@@ -58,7 +61,7 @@ def create_app(network: str) -> FastAPI:
 
     @api.get("/v1/capabilities")
     async def capabilities():
-        return {"network": network, "linking": enabled, "signing": False}
+        return {"network": network, "linking": enabled, "signing": signing}
 
     if enabled:
         tls = ssl.create_default_context(cafile="/tls/ca.pem")
@@ -81,7 +84,9 @@ def create_app(network: str) -> FastAPI:
             ):
                 headers["Cookie"] = "__Host-mtl=" + cookie
             try:
-                async with httpx.AsyncClient(verify=tls, trust_env=False) as client:
+                async with httpx.AsyncClient(
+                    verify=tls, trust_env=False, timeout=15
+                ) as client:
                     result = await client.request(
                         request.method,
                         "https://link-device:8443" + path,

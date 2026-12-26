@@ -52,6 +52,7 @@ class Bot(Request):
     action: Literal[
         "open",
         "approve",
+        "approve_payment",
         "deny",
         "devices",
         "revoke_device",
@@ -161,7 +162,11 @@ def bot(body: Bot):
             live = wallets(cur, body.owner)
         if any(i not in live or r["available"].get(i) != live[i] for i in body.ids):
             raise HTTPException(403)
+        payment = body.action == "approve_payment"
+        if payment and not all(live[i]["payment"] for i in body.ids):
+            raise HTTPException(403)
         r.update(
+            payment=payment,
             state="approved",
             challenge=secrets.token_urlsafe(32),
             selected={i: live[i] for i in body.ids},

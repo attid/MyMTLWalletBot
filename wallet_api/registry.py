@@ -1,5 +1,6 @@
 """Disposable Testnet Firebird schema. No production DSN or private wallet fields."""
 
+import os
 from contextlib import contextmanager
 from pathlib import Path
 
@@ -7,6 +8,7 @@ import firebirdsql
 from fastapi import HTTPException
 
 SCHEMA = {
+    "WALLET_PAYMENTS": "request_id varchar(32) primary key, device_id varchar(32), wallet_id integer, tx_hash char(64) unique, signed_at timestamp default current_timestamp",
     "WALLET_OWNERS": "owner_id bigint primary key, epoch integer not null",
     "MYMTLWALLETBOT": "id integer primary key,user_id bigint, public_key varchar(56),need_delete smallint default 0, free_wallet smallint, use_pin smallint",
     "WALLET_DEVICES": "device_id varchar(32) primary key,owner_id bigint,thumbprint char(64) unique,public_key varchar(128),label varchar(80),network varchar(12),epoch integer default 1,revoked_at timestamp",
@@ -55,6 +57,7 @@ def wallets(cur, owner, lock=False):
     return {
         str(i): {
             "address": a,
+            "payment": free == 1 and pin == 0 and a == os.getenv("TESTNET_SIGNER"),
             "kind": "просмотр" if pin == 10 else "бесплатный" if free else "платный",
         }
         for i, a, free, pin in cur.fetchall()
@@ -92,7 +95,12 @@ def commit_grants(rid, device, record, cred):
         for i, v in record["selected"].items():
             cur.execute(
                 "insert into wallet_device_access(device_id,wallet_id,address_snapshot,permission) values(?,?,?,?)",
-                (device, int(i), v["address"], "view"),
+                (
+                    device,
+                    int(i),
+                    v["address"],
+                    "payment" if record.get("payment") and v["payment"] else "view",
+                ),
             )
         cur.execute(
             "insert into wallet_security_events(device_id,owner_id,event_name) values(?,?,?)",
@@ -115,7 +123,7 @@ def manage(owner, action, device, ids):
         cur.execute(
             """select d.device_id,d.label,d.thumbprint,g.wallet_id,g.address_snapshot
            from wallet_devices d left join wallet_device_access g on
-           d.device_id=g.device_id and g.permission='view'
+           d.device_id=g.device_id and g.permission in ('view','payment')
            where d.owner_id=? and d.network='testnet' and d.revoked_at is null
            order by d.device_id,g.wallet_id""",
             (owner,),
@@ -148,7 +156,7 @@ def manage(owner, action, device, ids):
                 )
                 cur.execute(
                     """update wallet_device_access set permission='revoked',
-                    grant_version=grant_version+1 where device_id=? and permission='view'""",
+                    grant_version=grant_version+1 where device_id=? and permission in ('view','payment')""",
                     (key,),
                 )
         # Invalidate pending approvals in the same transaction as the revocation.

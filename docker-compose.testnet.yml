@@ -58,6 +58,7 @@ services:
     environment:
       WALLET_NETWORK: testnet
       WALLET_LINKING: "${WALLET_LINKING:-0}"
+      TESTNET_SIGNER: "${TESTNET_SIGNER:-}"
     networks: [api_net, device]
     read_only: true
     cap_drop: [ALL]
@@ -68,17 +69,23 @@ services:
       timeout: 3s
       retries: 5
 
+  horizon:
+    <<: *caddy
+    tmpfs: [/config, /tmp, /data]
+    networks: [lookup,edge]
+    volumes: ["./wallet_api/Horizonfile:/etc/caddy/Caddyfile:ro"]
+
   link-device:
     <<: *link
-    networks: [device,data]
-    volumes: ["./wallet_api/.local/device/server:/tls:ro"]
-    environment: {WALLET_NETWORK: testnet, LINK_ROLE: device}
+    networks: [device,data,lookup]
+    volumes: ["./wallet_api/.local/device/server:/tls:ro","./wallet_api/.local/signing:/signing:ro"]
+    environment: {WALLET_NETWORK: testnet, LINK_ROLE: device, TESTNET_SIGNER: "${TESTNET_SIGNER:-}"}
 
   link-telegram:
     <<: *link
     networks: [telegram,data]
     volumes: ["./wallet_api/.local/telegram/server:/tls:ro"]
-    environment: {WALLET_NETWORK: testnet, LINK_ROLE: telegram}
+    environment: {WALLET_NETWORK: testnet, LINK_ROLE: telegram, TESTNET_SIGNER: "${TESTNET_SIGNER:-}"}
 
   redis:
     image: redis:7-alpine@sha256:8da19c7399dca900c6822a1cf30f9d2285585e2c4b457ff4095b0f4500054d3f
@@ -108,6 +115,7 @@ secrets:
 volumes:
   local_ca:
 networks:
+  lookup: {internal: true}
   device: {internal: true}
   telegram: {internal: true}
   edge: {}

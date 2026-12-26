@@ -10,7 +10,12 @@ from tests.conftest import (
 
 
 @pytest.mark.asyncio
-async def test_private_selection(mock_telegram, router_app_context, router_bot):
+@pytest.mark.parametrize(
+    "selected,action", [("7", "approve"), ("8", "approve"), ("8", "approve_payment")]
+)
+async def test_private_selection(
+    mock_telegram, router_app_context, router_bot, selected, action
+):
     rid = "a" * 32
     events = []
 
@@ -22,7 +27,7 @@ async def test_private_selection(mock_telegram, router_app_context, router_bot):
             "label": "Laptop",
             "available": {
                 "7": {"address": "G" + "A" * 55, "kind": "платный"},
-                "8": {"address": "G" + "B" * 55, "kind": "бесплатный"},
+                "8": {"address": "G" + "B" * 55, "kind": "бесплатный", "payment": True},
             },
         }
 
@@ -36,9 +41,15 @@ async def test_private_selection(mock_telegram, router_app_context, router_bot):
 
     await feed(create_message_update(123, "/linkwallet " + rid))
     assert "123456" in str(get_telegram_request(mock_telegram, "sendMessage"))
-    await feed(create_callback_update(123, "wl:" + rid + ":7", 2))
-    await feed(create_callback_update(123, "wl:" + rid + ":approve", 3))
-    assert events[-1] == (rid, 123, "approve", ["7"])
+    await feed(create_callback_update(123, "wl:" + rid + ":" + selected, 2))
+    markup = next(
+        r["data"]["reply_markup"]
+        for r in reversed(mock_telegram)
+        if "reply_markup" in r["data"]
+    )
+    assert ("approve_payment" in markup) == (selected == "8")
+    await feed(create_callback_update(123, "wl:" + rid + ":" + action, 3))
+    assert events[-1] == (rid, 123, action, [selected])
     await feed(create_callback_update(123, "wl:" + rid + ":approve", 4))
     assert len(events) == 4
 

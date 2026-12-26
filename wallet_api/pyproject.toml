@@ -9,6 +9,7 @@ dependencies = [
     "httpx>=0.28,<1",
     "redis>=8.2.1",
     "setuptools>=84.2.1",
+    "stellar-sdk~=17.1.0",
     "uvicorn>=0.34,<1",
     "webauthn>=3.1.0",
     "wheel>=0.48.0",

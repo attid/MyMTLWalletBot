@@ -53,7 +53,7 @@ def make_router(call: Exchange = exchange) -> Router:
             info = await call(rid, user, "open", [])
             available = info["available"]
             selected.intersection_update(available)
-            if action in ("approve", "deny"):
+            if action in ("approve", "approve_payment", "deny"):
                 if action == "deny" or selected:
                     await call(rid, user, action, sorted(selected))
                     await clear_state(state)
@@ -61,7 +61,7 @@ def make_router(call: Exchange = exchange) -> Router:
                         session,
                         user,
                         "Подтверждено. Завершите в PWA."
-                        if action == "approve"
+                        if action != "deny"
                         else "Подключение отклонено.",
                         app_context=app_context,
                     )
@@ -88,11 +88,15 @@ def make_router(call: Exchange = exchange) -> Router:
             ]
             buttons.append([button("Выбрать все", "all"), button("Отмена", "deny")])
             if selected:
-                buttons.append([button("Подтвердить выбор", "approve")])
+                buttons.append([button("Только просмотр", "approve")])
+                if all(available[i].get("payment") for i in selected):
+                    buttons.append(
+                        [button("Разрешить переводы с Passkey", "approve_payment")]
+                    )
             await send_message(
                 session,
                 user,
-                f"Testnet · Только просмотр\n{info['label']} · {info['fingerprint'][:12]}\nСверьте код {info['code']} на своём устройстве. Если запрос чужой, отмените.",
+                f"Testnet · Выберите кошельки\n{info['label']} · {info['fingerprint'][:12]}\nСверьте код {info['code']} на своём устройстве. Если запрос чужой, отмените.",
                 reply_markup=types.InlineKeyboardMarkup(inline_keyboard=buttons),
                 app_context=app_context,
             )

@@ -15,3 +15,4 @@ for role in telegram device; do
   done
   touch "$dir/ready"
 done
+mkdir -p wallet_api/.local/signing

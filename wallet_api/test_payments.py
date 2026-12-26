@@ -1,0 +1,105 @@
+import time
+from unittest.mock import Mock
+
+import pytest
+from fastapi import HTTPException
+from stellar_sdk import Account, Asset, Keypair, Network, TransactionBuilder
+
+import payments
+
+KEY = Keypair.random()
+SOURCE = KEY.public_key
+TO = Keypair.random().public_key
+TOKEN = Asset("DEMO", TO)
+
+
+def envelope(case="valid"):
+    builder = TransactionBuilder(
+        Account(SOURCE, 7), payments.NETWORK, 200 if case == "fee" else 100
+    )
+    builder.add_time_bounds(0, int(time.time()) + (-1 if case == "expired" else 120))
+    builder.append_payment_op(
+        SOURCE if case == "self" else TO,
+        Asset.native() if case == "native" else TOKEN,
+        "1",
+        source=SOURCE if case == "op-source" else None,
+    )
+    if case == "multi":
+        builder.append_payment_op(TO, TOKEN, "1")
+    builder.add_text_memo("a\nb" if case == "memo" else "DEMO")
+    tx = builder.build()
+    if case == "signed":
+        tx.sign(KEY)
+    return tx
+
+
+@pytest.mark.parametrize(
+    "case",
+    [
+        "fee",
+        "expired",
+        "self",
+        "native",
+        "multi",
+        "op-source",
+        "memo",
+        "signed",
+        "wrong-source",
+        "trailing",
+        "malformed",
+    ],
+)
+def test_denied(case):
+    raw = envelope(case).to_xdr()
+    if case == "trailing":
+        raw += "AAAA"
+    if case == "malformed":
+        raw = "invalid"
+    with pytest.raises(HTTPException) as error:
+        payments.canonical(raw, TO if case == "wrong-source" else SOURCE)
+    assert error.value.status_code == 422
+
+
+def test_network():
+    tx = payments.canonical(envelope().to_xdr(), SOURCE)
+    tx.sign(KEY)
+    signature = tx.signatures[0].signature
+    KEY.verify(tx.hash(), signature)
+    public = payments.TransactionEnvelope.from_xdr(
+        tx.to_xdr(), Network.PUBLIC_NETWORK_PASSPHRASE
+    )
+    from stellar_sdk.exceptions import BadSignatureError
+
+    with pytest.raises(BadSignatureError):
+        KEY.verify(public.hash(), signature)
+
+
+@pytest.mark.parametrize(
+    "case", ["valid", "sequence", "issuer", "unauthorized", "liabilities", "offline"]
+)
+def test_ledger(case, monkeypatch):
+    response = Mock()
+    response.json.return_value = {
+        "account_id": SOURCE,
+        "sequence": "9" if case == "sequence" else "7",
+        "balances": [
+            {
+                "asset_code": "DEMO",
+                "asset_issuer": SOURCE if case == "issuer" else TO,
+                "balance": "2",
+                "selling_liabilities": "2" if case == "liabilities" else "0",
+                "is_authorized": case != "unauthorized",
+            }
+        ],
+    }
+    if case == "offline":
+        response.raise_for_status.side_effect = payments.httpx.ConnectError("offline")
+    monkeypatch.setattr(payments.httpx, "get", Mock(return_value=response))
+    if case == "valid":
+        payments.check_ledger(envelope(), SOURCE)
+    else:
+        with pytest.raises(HTTPException) as error:
+            payments.check_ledger(envelope(), SOURCE)
+        assert error.value.status_code == {"sequence": 409, "offline": 503}.get(
+            case, 403
+        )

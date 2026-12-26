@@ -1,4 +1,4 @@
-# B4.2–B4.4 · Локальный Testnet
+# B4.2–B4.6 · Локальный Testnet
 
 Реализован первый слой [контракта](../api/wallet-b4.md). Использовать только
 одноразовые тестовые аккаунты. Проект Compose mmwb-wallet-testnet отделён
@@ -26,14 +26,17 @@ just wallet-testnet-up
 | gateway | Caddy, TLS для localhost, единственная привязка к хосту 127.0.0.1:8443 | edge, frontend, api_net |
 | static | Caddy, pwa/build только для чтения | frontend |
 | api | FastAPI без токена бота, ключей и доступа к хранилищам | api_net, device |
+| link-device | Регистрация, сессии и подпись с отдельным ключом Testnet | device, data, lookup |
+| link-telegram | Выбор прав и отзыв от имени Telegram | telegram, data |
+| horizon | Только GET публичного аккаунта в Horizon Testnet | lookup, edge |
 | redis | Отдельное временное хранилище, без данных бота | data |
 | firebird | Временная БД регистрации, проверка SQL | data |
 
 Все сети кроме edge внутренние. API обращается к link-device, бот — к
 link-telegram. Эти два контейнера имеют доступ к data. По умолчанию внешние
 POST отключены. Условия запуска и проверки привязки описаны в
-[B4.3–B4.4](wallet-link-testnet.md). Для сессии API передаёт в link-device
-только cookie __Host-mtl. Серверная подпись транзакций отключена.
+[B4.3–B4.6](wallet-link-testnet.md). Для сессии API передаёт в link-device
+только cookie __Host-mtl. Серверная подпись по умолчанию отключена.
 
 ## Проверка и остановка
 

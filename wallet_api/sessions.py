@@ -1,8 +1,9 @@
-"""Read-only device sessions, exposed solely on the device mTLS listener."""
+"""Testnet device sessions, exposed solely on the device mTLS listener."""
 
 import base64
 import hashlib
 import json
+import os
 import secrets
 from typing import Literal
 
@@ -35,7 +36,7 @@ class Login(Device):
 
 class Purpose(BaseModel):
     model_config = ConfigDict(extra="forbid")
-    action: Literal["wallets", "logout"]
+    action: Literal["wallets", "logout", "prepare", "status"]
 
 
 def decode(value):
@@ -70,6 +71,29 @@ def identity(cur, device):
     if not row:
         raise HTTPException(401)
     return row
+
+
+def verify_user(cur, device, credential, challenge, cid, credential_key, counter):
+    try:
+        result = verify_authentication_response(
+            credential=credential,
+            expected_challenge=decode(challenge),
+            expected_rp_id="localhost",
+            expected_origin="https://localhost:8443",
+            credential_public_key=decode(credential_key),
+            credential_current_sign_count=counter,
+            require_user_verification=True,
+        )
+    except (WebAuthnException, ValueError, KeyError, TypeError):
+        raise HTTPException(403) from None
+    if result.credential_id != decode(cid):
+        raise HTTPException(403)
+    cur.execute(
+        "update wallet_device_credentials set sign_count=? where device_id=? and sign_count=?",
+        (result.new_sign_count, device, counter),
+    )
+    if cur.rowcount != 1:
+        raise HTTPException(409)
 
 
 def install(app, store):
@@ -110,26 +134,15 @@ def install(app, store):
                 body.proof,
                 "mtl-testnet.login." + body.device + "." + body.challenge,
             )
-            try:
-                result = verify_authentication_response(
-                    credential=body.credential,
-                    expected_challenge=decode(body.challenge),
-                    expected_rp_id="localhost",
-                    expected_origin="https://localhost:8443",
-                    credential_public_key=decode(credential_key),
-                    credential_current_sign_count=counter,
-                    require_user_verification=True,
-                )
-            except (WebAuthnException, ValueError, KeyError, TypeError):
-                raise HTTPException(403) from None
-            if result.credential_id != decode(cid):
-                raise HTTPException(403)
-            cur.execute(
-                "update wallet_device_credentials set sign_count=? where device_id=? and sign_count=?",
-                (result.new_sign_count, body.device, counter),
+            verify_user(
+                cur,
+                body.device,
+                body.credential,
+                body.challenge,
+                cid,
+                credential_key,
+                counter,
             )
-            if cur.rowcount != 1:
-                raise HTTPException(409)
         token = secrets.token_urlsafe(32)
         old = request.cookies.get(COOKIE)
         if old:
@@ -154,7 +167,7 @@ def install(app, store):
         store.set("proof:" + nonce, key + "." + body.action, ex=60)
         return {"nonce": nonce}
 
-    def authorize(cur, request, action):
+    def authorize(cur, request, action, binding=""):
         key, (device, owner, epoch) = session(request)
         nonce = request.headers.get("x-mtl-nonce", "")
         if len(nonce) != 43 or store.getdel("proof:" + nonce) != key + "." + action:
@@ -165,19 +178,25 @@ def install(app, store):
         prove(
             public,
             request.headers.get("x-mtl-proof", ""),
-            "mtl-testnet." + action + "." + device + "." + nonce,
+            "mtl-testnet." + action + "." + device + "." + nonce + binding,
         )
         return key, device, owner
+
+    signer = os.getenv("TESTNET_SIGNER")
+    if signer:
+        from payments import install_payments
+
+        install_payments(app, store, signer, session, authorize)
 
     @app.get("/v1/wallets")
     def wallets(request: Request):
         with transaction() as cur:
             key, device, owner = authorize(cur, request, "wallets")
             cur.execute(
-                """select w.id,w.public_key,w.free_wallet,w.use_pin,g.grant_version
+                """select w.id,w.public_key,w.free_wallet,w.use_pin,g.grant_version,g.permission
                 from wallet_device_access g join mymtlwalletbot w on w.id=g.wallet_id
                 where g.device_id=? and w.user_id=? and w.need_delete=0
-                and w.public_key=g.address_snapshot and g.permission='view' order by w.id""",
+                and w.public_key=g.address_snapshot and g.permission in ('view','payment') order by w.id""",
                 (device, owner),
             )
             items = [
@@ -185,10 +204,15 @@ def install(app, store):
                     "grantId": hashlib.sha256(f"{device}:{i}:{a}".encode()).hexdigest(),
                     "address": a,
                     "kind": "watch" if pin == 10 else "free" if free else "paid",
-                    "capabilities": ["view"],
+                    "capabilities": ["view", "payment"]
+                    if permission == "payment"
+                    and free == 1
+                    and pin == 0
+                    and a == signer
+                    else ["view"],
                     "version": version,
                 }
-                for i, a, free, pin, version in cur.fetchall()
+                for i, a, free, pin, version, permission in cur.fetchall()
             ]
         remaining = store.ttl(key)
         if remaining <= 0:

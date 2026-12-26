@@ -4,9 +4,12 @@
   import Security from "../lib/Security.svelte";
   import Link from "../lib/Link.svelte";
 
-  import { alias, renameGrant, type Grant } from "../lib/link";
+  import { serverSign, alias, renameGrant, type Grant } from "../lib/link";
   let grants = $state<Grant[]>([]),
     remote = $state<Grant>();
+  let canPay = $derived(
+    remote?.kind === "free" && remote.capabilities.includes("payment"),
+  );
   async function change(rows: Grant[], focus: boolean) {
     grants = rows;
     const selected =
@@ -422,7 +425,9 @@
             </div>{/if}
           <small>
             {remote
-              ? "СЕРВЕР · ПРОСМОТР"
+              ? canPay
+                ? "СЕРВЕР · PASSKEY"
+                : "СЕРВЕР · ПРОСМОТР"
               : watch
                 ? "ТОЛЬКО ПРОСМОТР"
                 : ready
@@ -446,7 +451,16 @@
           <div class="actions">
             <button onclick={() => navigate("Получить")}>
               Получить
-            </button>{#if ready}<button onclick={() => navigate("Перевод")}>
+            </button>{#if ready || canPay}<button
+                onclick={() => {
+                  if (canPay) {
+                    resetDraft();
+                    asset =
+                      assets.find((x) => x.transfer && x.issuer)?.id ?? "";
+                  }
+                  navigate("Перевод");
+                }}
+              >
                 Перевод
               </button>{/if}
           </div>
@@ -578,7 +592,9 @@
             </button>{/if}
           {#if remote}<p>
               Название хранится на этом устройстве. Доступны баланс, история и
-              получение средств. Серверная подпись отключена.
+              получение средств. {canPay
+                ? "Переводы токенов подтверждаются через Passkey."
+                : "Серверная подпись отключена."}
             </p>{:else}<Security
               {w}
               {a}
@@ -595,12 +611,16 @@
               }}
             />{/if}
         </section>
-      {:else if ready && screen === "Перевод"}<section>
+      {:else if (ready || canPay) && screen === "Перевод"}<section>
           {#if !draft}
             <h2>Перевод</h2>
             <label>
               Актив<select bind:value={asset} onchange={resetDraft}>
-                <option value="native">XLM · Stellar</option>
+                {#if !remote}<option value="native">
+                    XLM · Stellar
+                  </option>{:else}<option disabled value="">
+                    Выберите токен
+                  </option>{/if}
                 {#each assets.filter((x) => x.transfer && x.issuer) as item}<option
                     value={item.id}
                   >
@@ -608,10 +628,15 @@
                   </option>{/each}
               </select>
             </label>
-            {#if asset !== "native"}<code>
+            {#if asset && asset !== "native"}<code>
                 Эмитент · {assets.find((x) => x.id === asset)?.issuer}
               </code>{/if}
-            <button onclick={() => run(refresh)}>Обновить активы</button>
+            {#if remote}<p>
+                Бесплатный кошелёк · можно переводить только токены. XLM нужны
+                для комиссии.
+              </p>{/if}<button onclick={() => run(refresh)}>
+              Обновить активы
+            </button>
             <p>Текстовый Memo виден всем. Комиссия 0.0000100 XLM.</p>
             <input
               oninput={resetDraft}
@@ -631,31 +656,35 @@
               onclick={() =>
                 run(async () => {
                   external = false;
-                  raw = await w.build(a, to, amount, asset, memo);
+                  const current = remote?.grantId;
+                  const built = await w.build(a, to, amount, asset, memo);
+                  if (current !== remote?.grantId || screen !== "Перевод")
+                    return;
+                  raw = built;
                   draft = w.review(raw, a);
                   signed = "";
                 })}
             >
               Подготовить
             </button>
-            <textarea
-              aria-label="XDR"
-              placeholder="Или вставьте Testnet XDR"
-              bind:value={raw}
-              oninput={() => {
-                draft = undefined;
-                signed = "";
-              }}></textarea>
-            <button
-              onclick={() =>
-                run(() => {
-                  external = true;
-                  draft = w.review(raw, a);
+            {#if !remote}<textarea
+                aria-label="XDR"
+                placeholder="Или вставьте Testnet XDR"
+                bind:value={raw}
+                oninput={() => {
+                  draft = undefined;
                   signed = "";
-                })}
-            >
-              Проверить XDR
-            </button>
+                }}></textarea>
+              <button
+                onclick={() =>
+                  run(() => {
+                    external = true;
+                    draft = w.review(raw, a);
+                    signed = "";
+                  })}
+              >
+                Проверить XDR
+              </button>{/if}
           {:else}
             <button
               onclick={() => {
@@ -708,11 +737,17 @@
             {:else}
               <button
                 onclick={() =>
-                  run(() => {
-                    signed = w.approve(a, draft!.raw);
+                  run(async () => {
+                    const current = draft!;
+                    const grant = remote;
+                    const result = grant
+                      ? await serverSign(grant, current.raw)
+                      : w.approve(a, current.raw);
+                    if (draft === current && remote?.grantId === grant?.grantId)
+                      signed = result;
                   })}
               >
-                Подтвердить и подписать
+                {remote ? "Подтвердить с Passkey" : "Подтвердить и подписать"}
               </button>
             {/if}
           {/if}
@@ -815,7 +850,7 @@
       {/if}
     {/if}
   </fieldset>
-  <footer>Stellar Testnet · B4.5 · Только тестовые средства</footer>
+  <footer>Stellar Testnet · B4.6 · Только тестовые средства</footer>
 </main>
 
 <style>

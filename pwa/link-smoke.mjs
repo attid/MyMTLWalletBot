@@ -25,6 +25,9 @@ const browser = await chromium.launch({
 import { execFileSync } from "node:child_process";
 import { Keypair } from "@stellar/stellar-sdk/base";
 import { randomInt } from "node:crypto";
+const interrupt = process.env.MTL_DEMO_PAYMENT === "revoke";
+const lost = process.env.MTL_DEMO_PAYMENT === "lost";
+const transfer = lost || interrupt || process.env.MTL_DEMO_PAYMENT === "1";
 const owner = randomInt(100000000, 900000000);
 /** @param {string[]} args @param {string} input */
 const run = (args, input) =>
@@ -80,8 +83,18 @@ const bot = (rid, index = 0, requests = undefined) =>
           ids: [String(owner + index)],
         },
         { rid, owner, action: "approve", ids: [String(owner + 2)] },
-        { rid, owner, action: "approve", ids: [String(owner + index)] },
-        { rid, owner, action: "approve", ids: [String(owner + index)] },
+        {
+          rid,
+          owner,
+          action: transfer && index === 1 ? "approve_payment" : "approve",
+          ids: [String(owner + index)],
+        },
+        {
+          rid,
+          owner,
+          action: transfer && index === 1 ? "approve_payment" : "approve",
+          ids: [String(owner + index)],
+        },
       ],
     ),
   ).trim();
@@ -105,6 +118,8 @@ try {
         ",0);commit;",
     );
   for (const index of [0, 1, 2]) {
+    const pay = transfer && index === 1;
+    const label = pay ? "СЕРВЕР · PASSKEY" : "СЕРВЕР · ПРОСМОТР";
     const context = await browser.newContext({
       viewport: { width: index ? 390 : 1040, height: 844 },
     });
@@ -121,7 +136,11 @@ try {
         automaticPresenceSimulation: true,
       },
     });
-    page.setDefaultTimeout(8000);
+    page.setDefaultTimeout(pay ? 20000 : 8000);
+    if (pay)
+      page.on("response", (r) => {
+        if (r.url().includes("/sign/")) console.log(r.url(), r.status());
+      });
     /** @param {string} name */
     const click = (name) =>
       page.getByRole("button", { name, exact: true }).click();
@@ -199,7 +218,7 @@ try {
     );
     assert.match(grants, new RegExp("WALLET_ID\\s+" + owner + "\\s"));
     assert.equal(grants.match(/WALLET_ID/g)?.length, index + 1);
-    assert.match(grants, /view/);
+    assert.match(grants, pay ? /payment/ : /view/);
 
     const assertion = page.waitForRequest((r) =>
       r.url().endsWith("/api/v1/session/finish"),
@@ -233,7 +252,10 @@ try {
       wallets.map(/** @param {{address:string}} w */ (w) => w.address),
       [addresses[index]],
     );
-    assert.deepEqual(wallets[0].capabilities, ["view"]);
+    assert.deepEqual(
+      wallets[0].capabilities,
+      pay ? ["view", "payment"] : ["view"],
+    );
     const cookie = (await page.context().cookies()).find(
       (c) => c.name === "__Host-mtl",
     );
@@ -242,21 +264,24 @@ try {
       await page.evaluate(async () => (await fetch("/api/v1/wallets")).status),
       403,
     );
-    await page.getByText("СЕРВЕР · ПРОСМОТР").waitFor();
+    await page.getByText(label).waitFor();
     await click("Настройки");
     await page.getByLabel("Название").fill(index ? "Домашний" : "Рабочий");
     await click("Сохранить");
     const reopened = await page.context().newPage();
     await reopened.goto("https://localhost:8443/");
-    await reopened.getByText("СЕРВЕР · ПРОСМОТР").waitFor({ timeout: 8000 });
+    await reopened.getByText(label).waitFor({ timeout: 8000 });
     await reopened.close();
     await page.reload();
-    await page.getByText("СЕРВЕР · ПРОСМОТР").waitFor();
+    await page.getByText(label).waitFor();
     assert.match(
       await page.locator("option:checked").innerText(),
       index ? /Домашний/ : /Рабочий/,
     );
-    assert.equal(await page.getByText("Перевод", { exact: true }).count(), 0);
+    assert.equal(
+      await page.getByText("Перевод", { exact: true }).count(),
+      pay ? 1 : 0,
+    );
     if (!process.env.MTL_TEST_A)
       await page.route("https://horizon-testnet.stellar.org/**", (r) =>
         r.fulfill({
@@ -276,6 +301,101 @@ try {
         path: process.env.MTL_SHOTS + "/" + index + "wallet.png",
         fullPage: true,
       });
+    if (pay) {
+      assert.equal(addresses[1], process.env.TESTNET_SIGNER);
+      await click("Перевод");
+      await page
+        .getByRole("combobox", { name: "Актив" })
+        .selectOption("DEMO:" + addresses[0]);
+      assert.equal(await page.locator('option[value="native"]').count(), 0);
+      await page.getByLabel("Получатель").fill(addresses[0]);
+      await page.getByLabel("Сумма").fill("0.125");
+      await page.getByLabel(/Memo · до/).fill("B4.6");
+      await click("Подготовить");
+      await page.getByText("Проверьте платёж").waitFor();
+      if (process.env.MTL_SHOTS)
+        await page.screenshot({
+          path: process.env.MTL_SHOTS + "/review.png",
+          fullPage: true,
+        });
+      if (lost) {
+        await page.route("**/api/v1/sign/confirm", async (route) => {
+          const result = await route.fetch();
+          assert.equal(result.status(), 200);
+          await route.abort();
+        });
+        const lookup = page.waitForResponse((r) =>
+          r.url().endsWith("/sign/status"),
+        );
+        await click("Подтвердить с Passkey");
+        const reply = await lookup;
+        assert.equal(reply.status(), 200);
+        const { txHash } = await reply.json();
+        assert.match(txHash, /^[a-f0-9]{64}$/);
+        await page
+          .getByText(
+            "Подпись создана, ответ потерян. Платёж не отправлен. Хеш " +
+              txHash,
+          )
+          .waitFor();
+        assert.equal(await page.getByText("Отправить в Testnet").count(), 0);
+        await context.close();
+        continue;
+      }
+      if (interrupt) {
+        await page.route("**/api/v1/sign/confirm", async (route) => {
+          const response = bot(rid, index, [
+            { rid, owner, action: "revoke_all" },
+          ]);
+          assert.equal(response, "200");
+          await route.continue();
+        });
+        const denied = page.waitForResponse((r) =>
+          r.url().endsWith("/sign/confirm"),
+        );
+        const missing = page.waitForResponse((r) =>
+          r.url().endsWith("/sign/status"),
+        );
+        await click("Подтвердить с Passkey");
+        assert.equal((await denied).status(), 401);
+        assert.equal((await missing).status(), 401);
+        assert.equal(await page.getByText("Отправить в Testnet").count(), 0);
+        await context.close();
+        continue;
+      }
+      const sent = page.waitForRequest((r) =>
+        r.url().endsWith("/sign/confirm"),
+      );
+      await click("Подтвердить с Passkey");
+      const confirmation = (await sent).postData();
+      await page.getByText("Платёж подписан").waitFor();
+      assert.equal(
+        await page.evaluate(
+          async (body) =>
+            (
+              await fetch("/api/v1/sign/confirm", {
+                method: "POST",
+                headers: {
+                  "Content-Type": "application/json",
+                  "X-MTL-Client": "testnet",
+                },
+                body,
+              })
+            ).status,
+          confirmation,
+        ),
+        410,
+      );
+      await click("Отправить в Testnet");
+      const result = page.getByText(/^Подтверждено · /);
+      await result.waitFor();
+      console.log(await result.innerText());
+      if (process.env.MTL_SHOTS)
+        await page.screenshot({
+          path: process.env.MTL_SHOTS + "/submitted.png",
+          fullPage: true,
+        });
+    }
     await click("История");
     await click("Загрузить историю");
     await page
@@ -300,7 +420,7 @@ try {
       401,
     );
     await click("Войти с Passkey");
-    await page.getByText("СЕРВЕР · ПРОСМОТР").waitFor();
+    await page.getByText(label).waitFor();
     sql(
       "update mymtlwalletbot set need_delete=1 where id=" +
         (owner + index) +

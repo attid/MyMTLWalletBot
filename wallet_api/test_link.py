@@ -63,3 +63,20 @@ def test_wallet_changed(store, monkeypatch):
         link.bot(link.Bot(rid=RID, owner=3, action="approve", ids=["1"]))
     assert error.value.status_code == 403
     store.eval.assert_not_called()
+
+
+@pytest.mark.parametrize("permitted", [True, False])
+def test_payment_requires_explicit_eligible_grant(store, monkeypatch, permitted):
+    record = json.loads(store.get.return_value)
+    record["available"]["1"]["payment"] = permitted
+    store.get.return_value = json.dumps(record)
+    monkeypatch.setattr(link, "wallets", lambda *_: record["available"])
+    request = link.Bot(rid=RID, owner=3, action="approve_payment", ids=["1"])
+    if permitted:
+        link.bot(request)
+        assert json.loads(store.eval.call_args.args[-1])["payment"] is True
+    else:
+        with pytest.raises(HTTPException) as error:
+            link.bot(request)
+        assert error.value.status_code == 403
+        store.eval.assert_not_called()

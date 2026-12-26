@@ -1,3 +1,5 @@
+import { Keypair, Networks, Transaction } from "@stellar/stellar-sdk/base";
+import { check, review, PaymentError } from "./domain";
 import { get, set } from "idb-keyval";
 const storage = "testnet-installation-v1";
 type Binding = { key: CryptoKey; device: string; count: number };
@@ -146,6 +148,14 @@ export async function login() {
   if (!binding) throw Error("missing");
   const { device } = binding;
   const { challenge, credential } = await api("session/start", { device });
+  await api("session/finish", {
+    device,
+    challenge,
+    proof: await signRequest(binding, "login", challenge),
+    credential: await assertion(challenge, credential),
+  });
+}
+async function assertion(challenge: string, credential: string) {
   const c = (await navigator.credentials.get({
     publicKey: {
       challenge: decode(challenge),
@@ -156,22 +166,17 @@ export async function login() {
     },
   })) as PublicKeyCredential;
   const response = c.response as AuthenticatorAssertionResponse;
-  await api("session/finish", {
-    device,
-    challenge,
-    proof: await signRequest(binding, "login", challenge),
-    credential: {
-      id: c.id,
-      rawId: encode(c.rawId),
-      type: c.type,
-      response: {
-        clientDataJSON: encode(response.clientDataJSON),
-        authenticatorData: encode(response.authenticatorData),
-        signature: encode(response.signature),
-        userHandle: response.userHandle ? encode(response.userHandle) : null,
-      },
+  return {
+    id: c.id,
+    rawId: encode(c.rawId),
+    type: c.type,
+    response: {
+      clientDataJSON: encode(response.clientDataJSON),
+      authenticatorData: encode(response.authenticatorData),
+      signature: encode(response.signature),
+      userHandle: response.userHandle ? encode(response.userHandle) : null,
     },
-  });
+  };
 }
 export async function session(action: "wallets" | "logout") {
   const binding = await existing();
@@ -195,4 +200,91 @@ export const alias = (g: Grant) =>
   { free: "Бесплатный", paid: "Платный", watch: "Наблюдение" }[g.kind];
 export function renameGrant(g: Grant, name: string) {
   localStorage.setItem("alias/" + g.grantId, name.trim().slice(0, 32));
+}
+
+export async function serverSign(grant: Grant, raw: string) {
+  const binding = await existing();
+  check(
+    binding && grant.kind === "free" && grant.capabilities.includes("payment"),
+  );
+  const details = review(raw, grant.address);
+  check(details.issuer);
+  const tx = new Transaction(raw, Networks.TESTNET);
+  const hash = Array.from(tx.hash(), (b) =>
+    b.toString(16).padStart(2, "0"),
+  ).join("");
+  const { nonce } = await api("session/challenge", { action: "prepare" });
+  const item = await api(
+    "sign/prepare",
+    { grantId: grant.grantId, unsignedXdr: raw },
+    {
+      "X-MTL-Nonce": nonce,
+      "X-MTL-Proof": await signRequest(
+        binding,
+        "prepare",
+        nonce + "." + grant.grantId + "." + hash,
+      ),
+    },
+  );
+  const expected = encode(
+    await crypto.subtle.digest(
+      "SHA-256",
+      new TextEncoder().encode(
+        [
+          "mtl-testnet",
+          "payment",
+          item.requestId,
+          binding.device,
+          grant.grantId,
+          hash,
+        ].join("."),
+      ),
+    ),
+  );
+  check(
+    item.network === "testnet" &&
+      item.finalXdr === raw &&
+      item.txHash === hash &&
+      item.challenge === expected &&
+      item.expiresAt > Date.now() / 1000,
+  );
+  const credential = await assertion(expected, item.credential);
+  const proof = await signRequest(binding, "payment", expected);
+  let result;
+  try {
+    result = await api("sign/confirm", {
+      requestId: item.requestId,
+      credential,
+      proof,
+    });
+  } catch (error) {
+    const { nonce } = await api("session/challenge", { action: "status" });
+    const status = await api(
+      "sign/status",
+      { requestId: item.requestId },
+      {
+        "X-MTL-Nonce": nonce,
+        "X-MTL-Proof": await signRequest(
+          binding,
+          "status",
+          nonce + "." + item.requestId,
+        ),
+      },
+    ).catch(() => null);
+    if (status?.state === "signed" && status.txHash === hash)
+      throw new PaymentError(
+        "Подпись создана, ответ потерян. Платёж не отправлен. Хеш " + hash,
+      );
+    throw error;
+  }
+  const signed = new Transaction(result.signedXdr, Networks.TESTNET);
+  const key = Keypair.fromPublicKey(grant.address);
+  check(
+    result.txHash === hash &&
+      signed.hash().every((b, i) => b === tx.hash()[i]) &&
+      signed.signatures.length === 1 &&
+      key.verify(tx.hash(), signed.signatures[0].signature),
+  );
+  review(raw, grant.address);
+  return signed.toXDR();
 }
