@@ -1,3 +1,4 @@
+import json
 from unittest.mock import AsyncMock
 import pytest
 from routers.wallet_link import make_router
@@ -40,3 +41,66 @@ async def test_private_selection(mock_telegram, router_app_context, router_bot):
     assert events[-1] == (rid, 123, "approve", ["7"])
     await feed(create_callback_update(123, "wl:" + rid + ":approve", 4))
     assert len(events) == 4
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "path,expected",
+    [([0, 0], "revoke_grant"), ([0, 1], "revoke_device"), ([1], "revoke_all")],
+)
+async def test_device_confirmation(
+    mock_telegram, router_app_context, router_bot, path, expected
+):
+    actions = []
+
+    async def call(req, owner, action, ids):
+        assert owner == 123
+        if action == "devices":
+            return {
+                "devices": {
+                    "x" * 32: {
+                        "label": "Phone",
+                        "fingerprint": "abcdef",
+                        "grants": {"9": "G" + "A" * 55},
+                    }
+                }
+            }
+        actions.append((action, req, ids))
+        return {"state": "revoked"}
+
+    dp = router_app_context.dispatcher
+    dp.include_router(make_router(call))
+
+    async def feed(update):
+        await dp.feed_update(
+            router_bot, update, session=AsyncMock(), app_context=router_app_context
+        )
+
+    def button(index):
+        data = next(
+            r["data"] for r in reversed(mock_telegram) if "reply_markup" in r["data"]
+        )
+        return json.loads(data["reply_markup"])["inline_keyboard"][index][0][
+            "callback_data"
+        ]
+
+    await feed(create_message_update(123, "/walletdevices"))
+    for i, index in enumerate(path):
+        await feed(create_callback_update(123, button(index), i + 2))
+    assert not actions
+    confirm = button(0)
+    await feed(create_callback_update(123, button(1), 5))
+    await feed(create_callback_update(123, confirm, 6))
+    assert not actions
+    for i, index in enumerate(path):
+        await feed(create_callback_update(123, button(index), i + 7))
+    confirm = button(0)
+    await feed(create_callback_update(123, confirm, 10))
+    await feed(create_callback_update(123, confirm, 11))
+    assert actions == [
+        (
+            expected,
+            ("0" if expected == "revoke_all" else "x") * 32,
+            ["9"] if expected == "revoke_grant" else [],
+        )
+    ]

@@ -18,7 +18,14 @@ from pydantic import BaseModel, ConfigDict, Field
 from webauthn import verify_registration_response
 from webauthn.helpers.exceptions import WebAuthnException
 
-from registry import commit_grants, initialize, transaction, wallets
+from registry import (
+    commit_grants,
+    initialize,
+    manage,
+    owner_epoch,
+    transaction,
+    wallets,
+)
 
 if os.environ.get("WALLET_NETWORK") != "testnet":
     raise RuntimeError("Testnet only")
@@ -42,7 +49,15 @@ class Request(Model):
 
 class Bot(Request):
     owner: int = Field(gt=0, lt=2**63)
-    action: Literal["open", "approve", "deny"]
+    action: Literal[
+        "open",
+        "approve",
+        "deny",
+        "devices",
+        "revoke_device",
+        "revoke_all",
+        "revoke_grant",
+    ]
     ids: list[str] = Field(default_factory=list, max_length=100)
 
 
@@ -118,6 +133,8 @@ def start(body: Start):
 
 
 def bot(body: Bot):
+    if body.action in ("devices", "revoke_device", "revoke_grant", "revoke_all"):
+        return manage(body.owner, body.action, body.rid, body.ids)
     old, r = read(body.rid)
     if r["state"] != "pending":
         raise HTTPException(409)
@@ -125,11 +142,12 @@ def bot(body: Bot):
         raise HTTPException(403)
     if body.action == "open":
         with transaction() as cur:
+            epoch = owner_epoch(cur, body.owner)
             available = wallets(cur, body.owner)
         if not available:
             raise HTTPException(404)
         if "owner" not in r:
-            r.update(owner=body.owner, available=available)
+            r.update(owner=body.owner, available=available, owner_epoch=epoch)
             replace(body.rid, old, r)
         return {k: r[k] for k in ("label", "fingerprint", "code", "available")}
     if r.get("owner") != body.owner:

@@ -7,6 +7,7 @@ import firebirdsql
 from fastapi import HTTPException
 
 SCHEMA = {
+    "WALLET_OWNERS": "owner_id bigint primary key, epoch integer not null",
     "MYMTLWALLETBOT": "id integer primary key,user_id bigint, public_key varchar(56),need_delete smallint default 0, free_wallet smallint, use_pin smallint",
     "WALLET_DEVICES": "device_id varchar(32) primary key,owner_id bigint,thumbprint char(64) unique,public_key varchar(128),label varchar(80),network varchar(12),epoch integer default 1,revoked_at timestamp",
     "WALLET_DEVICE_CREDENTIALS": "device_id varchar(32) references wallet_devices,credential_hash char(64) primary key,credential_id blob sub_type text,credential_key blob sub_type text,sign_count bigint",
@@ -64,6 +65,8 @@ def wallets(cur, owner, lock=False):
 def commit_grants(rid, device, record, cred):
     with transaction() as cur:
         owner = record["owner"]
+        if owner_epoch(cur, owner) != record.get("owner_epoch"):
+            raise HTTPException(409)
         live = wallets(cur, owner, True)
         if any(live.get(i) != v for i, v in record["selected"].items()):
             raise HTTPException(409)
@@ -95,3 +98,63 @@ def commit_grants(rid, device, record, cred):
             "insert into wallet_security_events(device_id,owner_id,event_name) values(?,?,?)",
             (device, owner, "linked"),
         )
+
+
+def owner_epoch(cur, owner):
+    cur.execute("select epoch from wallet_owners where owner_id=? with lock", (owner,))
+    row = cur.fetchone()
+    if row:
+        return row[0]
+    cur.execute("insert into wallet_owners(owner_id,epoch) values(?,1)", (owner,))
+    return 1
+
+
+def manage(owner, action, device, ids):
+    with transaction() as cur:
+        owner_epoch(cur, owner)
+        cur.execute(
+            """select d.device_id,d.label,d.thumbprint,g.wallet_id,g.address_snapshot
+           from wallet_devices d left join wallet_device_access g on
+           d.device_id=g.device_id and g.permission='view'
+           where d.owner_id=? and d.network='testnet' and d.revoked_at is null
+           order by d.device_id,g.wallet_id""",
+            (owner,),
+        )
+        devices = {}
+        for key, label, thumb, wallet, address in cur.fetchall():
+            item = devices.setdefault(
+                key, {"label": label, "fingerprint": thumb[:12], "grants": {}}
+            )
+            if wallet is not None:
+                item["grants"][str(wallet)] = address
+        if action == "devices":
+            return {"devices": devices}
+        if action != "revoke_all" and device not in devices:
+            raise HTTPException(404)
+        if action == "revoke_grant":
+            if len(ids) != 1 or ids[0] not in devices[device]["grants"]:
+                raise HTTPException(404)
+            cur.execute(
+                """update wallet_device_access set permission='revoked',
+                grant_version=grant_version+1 where device_id=? and wallet_id=?""",
+                (device, int(ids[0])),
+            )
+        else:
+            for key in devices if action == "revoke_all" else [device]:
+                cur.execute(
+                    """update wallet_devices set revoked_at=current_timestamp,
+                    epoch=epoch+1 where device_id=? and owner_id=?""",
+                    (key, owner),
+                )
+                cur.execute(
+                    """update wallet_device_access set permission='revoked',
+                    grant_version=grant_version+1 where device_id=? and permission='view'""",
+                    (key,),
+                )
+        # Invalidate pending approvals in the same transaction as the revocation.
+        cur.execute("update wallet_owners set epoch=epoch+1 where owner_id=?", (owner,))
+        cur.execute(
+            "insert into wallet_security_events(device_id,owner_id,event_name) values(?,?,?)",
+            (None if action == "revoke_all" else device, owner, action),
+        )
+        return {"state": "revoked"}

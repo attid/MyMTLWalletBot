@@ -815,7 +815,7 @@
       {/if}
     {/if}
   </fieldset>
-  <footer>Stellar Testnet · B4.4 · Только тестовые средства</footer>
+  <footer>Stellar Testnet · B4.5 · Только тестовые средства</footer>
 </main>
 
 <style>

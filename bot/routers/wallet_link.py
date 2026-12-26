@@ -1,5 +1,6 @@
 """Explicitly gated Testnet pairing. Only public wallet labels reach Telegram."""
 
+import secrets
 import ssl
 from collections.abc import Awaitable, Callable
 from typing import Any
@@ -144,5 +145,124 @@ def make_router(call: Exchange = exchange) -> Router:
         await render(
             session, callback.from_user.id, state, app_context, parts[1], parts[2]
         )
+
+    async def devices(session, user, state, app_context, choice=None):
+        nonce = secrets.token_hex(8)
+        options = []
+        buttons = []
+
+        def add(text, value):
+            buttons.append(
+                [
+                    types.InlineKeyboardButton(
+                        text=text, callback_data=f"wd:{nonce}:{len(options)}"
+                    )
+                ]
+            )
+            options.append(value)
+
+        try:
+            mode, device, page = choice or ("list", "0" * 32, 0)
+            if mode == "confirm":
+                action, ids = page
+                await call(device, user, action, ids)
+                text = "Доступ отозван. Незавершённые подключения отменены."
+                add("Показать устройства", None)
+            elif mode == "ask":
+                action, ids, label = page
+                text = f"Отозвать доступ?\n{label}\nВсе незавершённые подключения будут отменены. Локальные ключи останутся на устройстве."
+                add("Да, отозвать", ["confirm", device, [action, ids]])
+                add("Отмена", None)
+            else:
+                rows = (await call(device, user, "devices", []))["devices"]
+                if mode == "detail" and device in rows:
+                    item = rows[device]
+                    label = f"{item['label']} · {item['fingerprint']}"
+                    text = f"Testnet · {label}\nВыберите кошелёк для отзыва или отключите устройство целиком."
+                    entries = list(item["grants"].items())
+                    for key, address in entries[page : page + 8]:
+                        add(
+                            f"Отключить {address[:6]}…{address[-6:]}",
+                            [
+                                "ask",
+                                device,
+                                ["revoke_grant", [key], label + "\n" + address],
+                            ],
+                        )
+                    add(
+                        "Отключить устройство",
+                        ["ask", device, ["revoke_device", [], label]],
+                    )
+                    add("Все устройства", None)
+                else:
+                    mode = "list"
+                    text = f"Testnet · Устройства ({len(rows)})\nВыберите устройство для управления доступом."
+                    entries = list(rows.items())
+                    for key, item in entries[page : page + 8]:
+                        add(
+                            f"{item['label']} · {item['fingerprint']} ({len(item['grants'])})",
+                            ["detail", key, 0],
+                        )
+                    add(
+                        "Отозвать все подключения",
+                        [
+                            "ask",
+                            "0" * 32,
+                            ["revoke_all", [], "Все устройства и все кошельки"],
+                        ],
+                    )
+                if page:
+                    add("Назад", [mode, device, page - 8])
+                if page + 8 < len(entries):
+                    add("Далее", [mode, device, page + 8])
+        except (aiohttp.ClientError, OSError, TimeoutError):
+            text = "Не удалось проверить доступ. Обновите список через /walletdevices."
+        await state.update_data(device_menu=nonce, device_choices=options)
+        await send_message(
+            session,
+            user,
+            text,
+            reply_markup=types.InlineKeyboardMarkup(inline_keyboard=buttons)
+            if buttons
+            else None,
+            app_context=app_context,
+        )
+
+    @router.message(Command("walletdevices"))
+    async def list_devices(
+        message: types.Message,
+        state: FSMContext,
+        session: AsyncSession,
+        app_context: AppContext,
+    ):
+        user = message.chat.id
+        await clear_state(state)
+        await clear_last_message_id(user, app_context=app_context)
+        await devices(session, user, state, app_context)
+
+    @router.callback_query(F.data.startswith("wd:"))
+    async def manage_device(
+        callback: types.CallbackQuery,
+        state: FSMContext,
+        session: AsyncSession,
+        app_context: AppContext,
+    ):
+        await callback.answer()
+        user = callback.from_user.id
+        parts = (callback.data or "").split(":")
+        data = await state.get_data()
+        choices = data.get("device_choices", [])
+        if (
+            not callback.message
+            or callback.message.chat.type != "private"
+            or callback.message.chat.id != user
+            or len(parts) != 3
+            or parts[1] != data.get("device_menu")
+            or not parts[2].isdecimal()
+            or int(parts[2]) >= len(choices)
+        ):
+            return
+        await state.update_data(device_menu=None, device_choices=[])
+        await devices(session, user, state, app_context, choices[int(parts[2])])
 
     return router

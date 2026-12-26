@@ -51,8 +51,8 @@ const sql = (input) =>
     ],
     input,
   );
-/** @param {string} rid */
-const bot = (rid, index = 0) =>
+/** @param {string} rid @param {number} [index] @param {{rid:string,owner:number,action:string,ids?:string[]}[]} [requests] */
+const bot = (rid, index = 0, requests = undefined) =>
   run(
     [
       "run",
@@ -70,18 +70,20 @@ const bot = (rid, index = 0) =>
       "python3",
       "/probe.py",
     ],
-    JSON.stringify([
-      { rid, owner, action: "open" },
-      {
-        rid,
-        owner: owner + 1,
-        action: "approve",
-        ids: [String(owner + index)],
-      },
-      { rid, owner, action: "approve", ids: [String(owner + 2)] },
-      { rid, owner, action: "approve", ids: [String(owner + index)] },
-      { rid, owner, action: "approve", ids: [String(owner + index)] },
-    ]),
+    JSON.stringify(
+      requests ?? [
+        { rid, owner, action: "open" },
+        {
+          rid,
+          owner: owner + 1,
+          action: "approve",
+          ids: [String(owner + index)],
+        },
+        { rid, owner, action: "approve", ids: [String(owner + 2)] },
+        { rid, owner, action: "approve", ids: [String(owner + index)] },
+        { rid, owner, action: "approve", ids: [String(owner + index)] },
+      ],
+    ),
   ).trim();
 const addresses = [
   process.env.MTL_TEST_A || Keypair.random().publicKey(),
@@ -102,7 +104,7 @@ try {
         (n % 2) +
         ",0);commit;",
     );
-  for (const index of [0, 1]) {
+  for (const index of [0, 1, 2]) {
     const context = await browser.newContext({
       viewport: { width: index ? 390 : 1040, height: 844 },
     });
@@ -135,7 +137,17 @@ try {
     assert.match(rid, /^[\w-]{32}$/);
     await click("Завершить подключение");
     await page.getByText(/Сначала подтвердите/).waitFor();
-    assert.equal(bot(rid, index), "200\n403\n403\n200\n409");
+    assert.equal(bot(rid, index % 2), "200\n403\n403\n200\n409");
+    if (index === 2) {
+      assert.equal(bot(rid, 0, [{ rid, owner, action: "revoke_all" }]), "200");
+      const denied = page.waitForResponse((r) =>
+        r.url().endsWith("/link/finish"),
+      );
+      await click("Завершить подключение");
+      assert.equal((await denied).status(), 409);
+      await context.close();
+      continue;
+    }
     await page.route("**/api/v1/link/finish", async (route) => {
       const bad = route.request().postDataJSON();
       bad.proof = "A".repeat(86);
@@ -302,10 +314,63 @@ try {
         (owner + index) +
         ";commit;",
     );
+    await click("Обновить");
+    await page.getByText("Серверные · 1").waitFor();
+    const device = sql(
+      "set list on;select device_id from wallet_device_access where wallet_id=" +
+        (owner + index) +
+        ";",
+    ).match(/DEVICE_ID\s+([\w-]{32})/)?.[1];
+    assert.ok(device);
+    const revoke = {
+      rid: device,
+      owner,
+      action: index ? "revoke_all" : "revoke_device",
+    };
+    const grant = {
+      rid: device,
+      owner,
+      action: "revoke_grant",
+      ids: [String(owner + index)],
+    };
+    assert.equal(
+      bot(rid, index, [
+        { rid: device, owner, action: "devices" },
+        { ...grant, owner: owner + 1 },
+        { ...revoke, action: "revoke_device", owner: owner + 1 },
+      ]),
+      "200\n404\n404",
+    );
+    if (!index) {
+      assert.equal(bot(rid, index, [grant, grant]), "200\n404");
+      await click("Обновить");
+      await page.getByText("Серверные · 0").waitFor();
+    }
+    assert.equal(bot(rid, index, [revoke]), "200");
+    await click("Обновить");
+    await page.getByText("Войти с Passkey").waitFor();
+    assert.equal(await page.locator("select option").count(), 1);
+    await click("Войти с Passkey");
+    await page.getByText(/Сеанс недоступен/).waitFor();
+    if (process.env.MTL_SHOTS)
+      await page.screenshot({ path: process.env.MTL_SHOTS + "/revoked.png" });
+    await click("Подключить заново через Telegram");
+    await click("Получить код");
+    await page.getByText(/^\/linkwallet /).waitFor();
+    if (index === 1) {
+      const fresh = (await command.innerText()).split(" ")[1];
+      assert.notEqual(fresh, rid);
+      assert.equal(bot(fresh, index), "200\n403\n403\n200\n409");
+      await click("Завершить подключение");
+      await page.getByText("Устройство зарегистрировано").waitFor();
+      await click("Войти с Passkey");
+      await page.getByText("Серверные · 1").waitFor();
+      assert.equal(await page.locator("select option").count(), 2);
+    }
     await context.close();
   }
   console.log(
-    "Testnet: two devices, independent read grants, Passkey, session restore, logout and replay checks OK",
+    "Testnet: two devices, independent read grants, Passkey, session restore, logout, replay and revocation checks OK",
   );
 } finally {
   await browser.close();

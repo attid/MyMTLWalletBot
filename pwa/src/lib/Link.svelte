@@ -19,6 +19,7 @@
     change: (rows: Grant[], focus: boolean) => Promise<void>;
   } = $props();
   let active = $state(false),
+    disconnected = $state(false),
     waiting = $state(false),
     liveCount = $state(0),
     expiry = 0,
@@ -51,7 +52,15 @@
         channel?.postMessage("logout");
         await clear();
       } else {
-        if (action === "login") await login();
+        if (action === "login") {
+          disconnected = false;
+          try {
+            await login();
+          } catch (e) {
+            disconnected = e instanceof Error && e.message === "401";
+            throw e;
+          }
+        }
         await load(action === "login");
       }
     } catch (e) {
@@ -60,7 +69,9 @@
       message =
         action === "logout"
           ? "Не удалось подтвердить выход. Проверьте соединение."
-          : "Сеанс недоступен. Повторите вход с ключом доступа.";
+          : disconnected
+            ? "Сеанс недоступен. Для нового подключения подтвердите выбор кошельков в Telegram."
+            : "Сеанс недоступен. Повторите вход с ключом доступа.";
     } finally {
       waiting = false;
     }
@@ -116,6 +127,8 @@
     try {
       if (pending) {
         count = await pending.finish();
+        opened = false;
+        disconnected = false;
         pending = undefined;
       } else pending = await startLink(label.trim());
     } catch (e) {
@@ -137,7 +150,7 @@
 
 {#if enabled && (show || count)}
   <section>
-    {#if count}
+    {#if count && !opened}
       {#if active}
         <div class="bar">
           <b>Серверные · {liveCount}</b>
@@ -149,10 +162,21 @@
           </button>
         </div>
       {:else}
-        <b>Устройство зарегистрировано</b>
+        <b>
+          {disconnected ? "Привязка недоступна" : "Устройство зарегистрировано"}
+        </b>
         <button disabled={waiting} onclick={() => access("login")}>
           Войти с Passkey
         </button>
+        {#if disconnected}<button
+            disabled={waiting}
+            onclick={() => {
+              opened = true;
+              message = "";
+            }}
+          >
+            Подключить заново через Telegram
+          </button>{/if}
       {/if}
       {#if message}<p role="alert">{message}</p>{/if}
     {:else if !opened}<button onclick={() => (opened = true)}>
@@ -160,6 +184,10 @@
       </button>
     {:else}
       <h2>Подключение устройства</h2>
+      {#if count}<p>
+          Новая привязка заменит старую в этом браузере после подтверждения.
+          Локальные кошельки сохранятся.
+        </p>{/if}
       {#if pending}
         <p>
           Отправьте команду в личный чат с тестовым ботом. Срок действия — 2
