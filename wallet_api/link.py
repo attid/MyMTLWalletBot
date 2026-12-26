@@ -1,0 +1,228 @@
+"""Two mutually isolated TLS listeners, sharing Testnet state."""
+
+import base64
+import hashlib
+import json
+import os
+import secrets
+import time
+from typing import Literal
+
+import redis
+from cryptography.exceptions import InvalidSignature
+from cryptography.hazmat.primitives import hashes
+from cryptography.hazmat.primitives.asymmetric import ec
+from cryptography.hazmat.primitives.asymmetric.utils import encode_dss_signature
+from fastapi import FastAPI, HTTPException
+from pydantic import BaseModel, ConfigDict, Field
+from webauthn import verify_registration_response
+from webauthn.helpers.exceptions import WebAuthnException
+
+from registry import commit_grants, initialize, transaction, wallets
+
+if os.environ.get("WALLET_NETWORK") != "testnet":
+    raise RuntimeError("Testnet only")
+app = FastAPI(docs_url=None, redoc_url=None, openapi_url=None)
+store = redis.Redis(host="redis", decode_responses=True, socket_timeout=3)
+TTL = 120
+
+
+class Model(BaseModel):
+    model_config = ConfigDict(extra="forbid", strict=True)
+
+
+class Start(Model):
+    key: str = Field(pattern=r"^[A-Za-z0-9_-]{87}$")
+    label: str = Field(pattern=r"^[\p{L}\p{N} ._-]{1,40}$")
+
+
+class Request(Model):
+    rid: str = Field(pattern=r"^[A-Za-z0-9_-]{32}$")
+
+
+class Bot(Request):
+    owner: int = Field(gt=0, lt=2**63)
+    action: Literal["open", "approve", "deny"]
+    ids: list[str] = Field(default_factory=list, max_length=100)
+
+
+class Status(Request):
+    proof: str = Field(pattern=r"^[A-Za-z0-9_-]{86}$")
+
+
+class Finish(Request):
+    proof: str = Field(pattern=r"^[A-Za-z0-9_-]{86}$")
+    credential: dict
+
+
+def decode(value):
+    return base64.urlsafe_b64decode(value + "===")
+
+
+def encode(value):
+    return base64.urlsafe_b64encode(value).decode().rstrip("=")
+
+
+def public(value):
+    return ec.EllipticCurvePublicKey.from_encoded_point(ec.SECP256R1(), decode(value))
+
+
+def read(rid):
+    raw = store.get("link:" + rid)
+    if not raw:
+        raise HTTPException(410)
+    r = json.loads(raw)
+    if r["expires"] <= time.time():
+        raise HTTPException(410)
+    return raw, r
+
+
+def replace(rid, old, record):
+    ok = store.eval(
+        "if redis.call('GET',KEYS[1]) == ARGV[1] then return redis.call('SET',KEYS[1],ARGV[2],'KEEPTTL') end return false",
+        1,
+        "link:" + rid,
+        old,
+        json.dumps(record),
+    )
+    if not ok:
+        raise HTTPException(409)
+
+
+def start(body: Start):
+    rate = "rate:" + str(int(time.time() // 60))
+    if store.incr(rate) > 60:
+        raise HTTPException(429)
+    store.expire(rate, 120)
+    try:
+        public(body.key)
+    except ValueError:
+        raise HTTPException(422) from None
+    rid = secrets.token_urlsafe(24)
+    record = {
+        "key": body.key,
+        "label": body.label,
+        "fingerprint": hashlib.sha256(decode(body.key)).hexdigest(),
+        "code": f"{secrets.randbelow(1000000):06}",
+        "state": "pending",
+        "expires": int(time.time()) + TTL,
+    }
+    if not store.set("link:" + rid, json.dumps(record), ex=TTL, nx=True):
+        raise HTTPException(409)
+    return {
+        "rid": rid,
+        "code": record["code"],
+        "expires": record["expires"],
+        "fingerprint": record["fingerprint"],
+    }
+
+
+def bot(body: Bot):
+    old, r = read(body.rid)
+    if r["state"] != "pending":
+        raise HTTPException(409)
+    if r.get("owner", body.owner) != body.owner:
+        raise HTTPException(403)
+    if body.action == "open":
+        with transaction() as cur:
+            available = wallets(cur, body.owner)
+        if not available:
+            raise HTTPException(404)
+        if "owner" not in r:
+            r.update(owner=body.owner, available=available)
+            replace(body.rid, old, r)
+        return {k: r[k] for k in ("label", "fingerprint", "code", "available")}
+    if r.get("owner") != body.owner:
+        raise HTTPException(403)
+    if body.action == "deny":
+        r["state"] = "denied"
+    else:
+        if not body.ids or len(set(body.ids)) != len(body.ids):
+            raise HTTPException(422)
+        with transaction() as cur:
+            live = wallets(cur, body.owner)
+        if any(i not in live or r["available"].get(i) != live[i] for i in body.ids):
+            raise HTTPException(403)
+        r.update(
+            state="approved",
+            challenge=secrets.token_urlsafe(32),
+            selected={i: live[i] for i in body.ids},
+        )
+    replace(body.rid, old, r)
+    return {"state": r["state"]}
+
+
+def finish(body: Finish):
+    old, r = read(body.rid)
+    if r["state"] != "approved":
+        raise HTTPException(409)
+    sig = decode(body.proof)
+    try:
+        credential = verify_registration_response(
+            credential=body.credential,
+            expected_challenge=decode(r["challenge"]),
+            expected_rp_id="localhost",
+            expected_origin="https://localhost:8443",
+            require_user_verification=True,
+        )
+        public(r["key"]).verify(
+            encode_dss_signature(int.from_bytes(sig[:32]), int.from_bytes(sig[32:])),
+            (
+                "mtl-testnet.finish."
+                + body.rid
+                + "."
+                + r["challenge"]
+                + "."
+                + encode(credential.credential_id)
+            ).encode(),
+            ec.ECDSA(hashes.SHA256()),
+        )
+    except (InvalidSignature, WebAuthnException, ValueError, KeyError, TypeError):
+        raise HTTPException(403) from None
+    device = secrets.token_urlsafe(24)
+    replace(body.rid, old, {"state": "consumed", "expires": r["expires"]})
+    commit_grants(
+        body.rid,
+        device,
+        r,
+        (
+            hashlib.sha256(credential.credential_id).hexdigest(),
+            encode(credential.credential_id),
+            encode(credential.credential_public_key),
+            credential.sign_count,
+        ),
+    )
+    return {"device": device, "count": len(r["selected"])}
+
+
+def status(body: Status):
+    _, r = read(body.rid)
+    if r["state"] == "consumed":
+        raise HTTPException(409)
+    sig = decode(body.proof)
+    try:
+        public(r["key"]).verify(
+            encode_dss_signature(int.from_bytes(sig[:32]), int.from_bytes(sig[32:])),
+            ("mtl-testnet.status." + body.rid).encode(),
+            ec.ECDSA(hashes.SHA256()),
+        )
+    except InvalidSignature:
+        raise HTTPException(403) from None
+    return {"state": r["state"], "challenge": r.get("challenge")}
+
+
+def register(role):
+    if role == "telegram":
+        app.post("/internal/link")(bot)
+    elif role == "device":
+        initialize()
+        app.post("/v1/link/start")(start)
+        app.post("/v1/link/status")(status)
+        app.post("/v1/link/finish")(finish)
+    else:
+        raise RuntimeError("Unknown listener")
+    return app
+
+
+def factory():
+    return register(os.environ["LINK_ROLE"])

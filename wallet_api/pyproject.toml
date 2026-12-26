@@ -2,7 +2,17 @@
 name = "mmwb-wallet-api"
 version = "0.1.0"
 requires-python = ">=3.12,<3.13"
-dependencies = ["fastapi>=0.115,<1", "uvicorn>=0.34,<1"]
+dependencies = [
+    "cryptography>=51.0.1",
+    "fastapi>=0.115,<1",
+    "firebirdsql>=1.5.2",
+    "httpx>=0.28,<1",
+    "redis>=8.2.1",
+    "setuptools>=84.2.1",
+    "uvicorn>=0.34,<1",
+    "webauthn>=3.1.0",
+    "wheel>=0.48.0",
+]
 
 [dependency-groups]
 dev = ["pytest>=8", "httpx>=0.28,<1", "ruff>=0.12"]

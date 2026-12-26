@@ -108,12 +108,13 @@ pwa-check: pwa-test pwa-e2e
 
 wallet-api-check:
     cd wallet_api && uv lock --check && uv export --frozen --no-dev --no-emit-project --no-header | diff - requirements.txt
-    cd wallet_api && uv run --locked ruff check && uv run --locked ruff format --check && WALLET_NETWORK=testnet uv run --locked pytest -q
+    cd wallet_api && uv run --locked ruff check && uv run --locked ruff format --check && WALLET_LINKING=0 WALLET_NETWORK=testnet uv run --locked pytest -q
     docker compose -p mmwb-wallet-testnet -f docker-compose.testnet.yml config --quiet
 
 wallet-testnet-up: wallet-api-check pwa-build-testnet
+    bash wallet_api/certs.sh
     umask 077; mkdir -p wallet_api/.local && (test -s wallet_api/.local/db_password || openssl rand -hex 32 > wallet_api/.local/db_password)
-    docker compose -p mmwb-wallet-testnet -f docker-compose.testnet.yml up -d --build --wait --wait-timeout 90
+    WALLET_UID=$(id -u) WALLET_GID=$(id -g) docker compose -p mmwb-wallet-testnet -f docker-compose.testnet.yml up -d --build --wait --wait-timeout 90
     docker compose -p mmwb-wallet-testnet -f docker-compose.testnet.yml restart static gateway
     just wallet-testnet-smoke
 
@@ -125,3 +126,7 @@ wallet-testnet-down:
 
 wallet-testnet-offline: wallet-testnet-smoke
     bash wallet_api/offline.sh
+
+wallet-link-check:
+    cd bot && uv run --package mmwb-bot pytest -q tests/routers/test_wallet_link.py
+    cd pwa && pnpm exec prettier --check link-smoke.mjs && node link-smoke.mjs

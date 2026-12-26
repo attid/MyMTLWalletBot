@@ -8,6 +8,20 @@ x-caddy: &caddy
   security_opt: [no-new-privileges:true]
   tmpfs: [/config, /tmp]
 
+x-link: &link
+  build:
+    context: ./wallet_api
+    dockerfile: ../Dockerfile.wallet-api
+  user: "${WALLET_UID:-1000}:${WALLET_GID:-1000}"
+  read_only: true
+  cap_drop: [ALL]
+  security_opt: [no-new-privileges:true]
+  secrets: [db_password]
+  command: ["uvicorn","link:factory","--factory","--host","0.0.0.0","--port","8443","--no-access-log","--ssl-certfile","/tls/cert.pem","--ssl-keyfile","/tls/key.pem","--ssl-ca-certs","/tls/ca.pem","--ssl-cert-reqs","2"]
+  depends_on:
+    firebird: {condition: service_healthy}
+    redis: {condition: service_healthy}
+
 services:
   gateway:
     <<: *caddy
@@ -36,12 +50,15 @@ services:
     networks: [frontend]
 
   api:
+    user: "${WALLET_UID:-1000}:${WALLET_GID:-1000}"
+    volumes: ["./wallet_api/.local/device/client:/tls:ro"]
     build:
       context: ./wallet_api
       dockerfile: ../Dockerfile.wallet-api
     environment:
       WALLET_NETWORK: testnet
-    networks: [api_net]
+      WALLET_LINKING: "${WALLET_LINKING:-0}"
+    networks: [api_net, device]
     read_only: true
     cap_drop: [ALL]
     security_opt: [no-new-privileges:true]
@@ -50,6 +67,18 @@ services:
       interval: 5s
       timeout: 3s
       retries: 5
+
+  link-device:
+    <<: *link
+    networks: [device,data]
+    volumes: ["./wallet_api/.local/device/server:/tls:ro"]
+    environment: {WALLET_NETWORK: testnet, LINK_ROLE: device}
+
+  link-telegram:
+    <<: *link
+    networks: [telegram,data]
+    volumes: ["./wallet_api/.local/telegram/server:/tls:ro"]
+    environment: {WALLET_NETWORK: testnet, LINK_ROLE: telegram}
 
   redis:
     image: redis:7-alpine@sha256:8da19c7399dca900c6822a1cf30f9d2285585e2c4b457ff4095b0f4500054d3f
@@ -79,6 +108,8 @@ secrets:
 volumes:
   local_ca:
 networks:
+  device: {internal: true}
+  telegram: {internal: true}
   edge: {}
   frontend:
     internal: true

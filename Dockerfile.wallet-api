@@ -2,7 +2,7 @@ FROM python:3.12-slim@sha256:a6e34c598f2467ed0e9a8d349809fcd8b5c603269512df273a0
 WORKDIR /app
 ENV PYTHONDONTWRITEBYTECODE=1 PYTHONUNBUFFERED=1
 COPY requirements.txt .
-RUN pip install --disable-pip-version-check --no-cache-dir --only-binary=:all: --require-hashes -r requirements.txt
-COPY app.py .
+RUN sed "/^firebirdsql==/,/^[ ]*# via/d" requirements.txt > /tmp/wheels.txt && pip install --disable-pip-version-check --no-cache-dir --only-binary=:all: --require-hashes -r /tmp/wheels.txt && pip install --disable-pip-version-check --no-cache-dir --no-build-isolation --require-hashes -r requirements.txt
+COPY app.py link.py registry.py .
 USER 10001:10001
 CMD ["uvicorn","app:app","--host","0.0.0.0","--port","8080","--no-access-log","--no-proxy-headers","--no-server-header"]

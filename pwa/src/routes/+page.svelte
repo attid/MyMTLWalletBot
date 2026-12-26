@@ -2,6 +2,7 @@
   import { onMount } from "svelte";
   import { wallet } from "../lib/wallet";
   import Security from "../lib/Security.svelte";
+  import Link from "../lib/Link.svelte";
   const w = wallet();
   let accounts = $state<string[]>([]),
     a = $state(""),
@@ -262,6 +263,7 @@
         Нет сети · доступны сохранённые данные и локальная подпись
       </aside>{/if}
     <div role="status">{busy ? "Подождите…" : status}</div>
+    {#if screen === "Добавить" || screen === "Настройки"}<Link />{/if}
     {#if screen === "Добавить"}
       <section>
         <small>MTL · STELLAR</small>
@@ -270,7 +272,7 @@
           Только для тестовой сети. Используйте тестовые ключи без реальных
           средств.
         </p>
-        <nav>
+        <nav class="modes">
           {#each modes as m}<button
               class={{ active: mode === m }}
               onclick={() => {
@@ -744,7 +746,7 @@
       {/if}
     {/if}
   </fieldset>
-  <footer>Stellar Testnet · B3 · Только тестовые средства</footer>
+  <footer>Stellar Testnet · B4.3 · Только тестовые средства</footer>
 </main>
 
 <style>
@@ -992,5 +994,14 @@
   .secondary {
     background: #e1efee;
     color: #12615e;
+  }
+  @media (max-width: 540px) {
+    .modes {
+      display: grid;
+      grid-template-columns: 1fr 1fr;
+    }
+    .modes button {
+      margin: 0;
+    }
   }
 </style>
