@@ -105,3 +105,23 @@ pwa-e2e: pwa-build-testnet
 
 pwa-check: pwa-test pwa-e2e
     cd pwa && pnpm exec svelte-check && pnpm exec prettier --check src *.ts kit.js
+
+wallet-api-check:
+    cd wallet_api && uv lock --check && uv export --frozen --no-dev --no-emit-project --no-header | diff - requirements.txt
+    cd wallet_api && uv run --locked ruff check && uv run --locked ruff format --check && WALLET_NETWORK=testnet uv run --locked pytest -q
+    docker compose -p mmwb-wallet-testnet -f docker-compose.testnet.yml config --quiet
+
+wallet-testnet-up: wallet-api-check pwa-build-testnet
+    umask 077; mkdir -p wallet_api/.local && (test -s wallet_api/.local/db_password || openssl rand -hex 32 > wallet_api/.local/db_password)
+    docker compose -p mmwb-wallet-testnet -f docker-compose.testnet.yml up -d --build --wait --wait-timeout 90
+    docker compose -p mmwb-wallet-testnet -f docker-compose.testnet.yml restart static gateway
+    just wallet-testnet-smoke
+
+wallet-testnet-smoke:
+    bash wallet_api/smoke.sh
+
+wallet-testnet-down:
+    docker compose -p mmwb-wallet-testnet -f docker-compose.testnet.yml down
+
+wallet-testnet-offline: wallet-testnet-smoke
+    bash wallet_api/offline.sh

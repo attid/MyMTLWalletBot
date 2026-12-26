@@ -1,0 +1,88 @@
+name: mmwb-wallet-testnet
+
+x-caddy: &caddy
+  image: caddy:2.10.2-alpine@sha256:4c6e91c6ed0e2fa03efd5b44747b625fec79bc9cd06ac5235a779726618e530d
+  read_only: true
+  cap_drop: [ALL]
+  cap_add: [NET_BIND_SERVICE]
+  security_opt: [no-new-privileges:true]
+  tmpfs: [/config, /tmp]
+
+services:
+  gateway:
+    <<: *caddy
+    ports: ["127.0.0.1:8443:8443"]
+    volumes:
+      - ./wallet_api/Caddyfile:/etc/caddy/Caddyfile:ro
+      - local_ca:/data
+    networks: [edge, frontend, api_net]
+    depends_on:
+      api:
+        condition: service_healthy
+      static:
+        condition: service_started
+
+  static:
+    tmpfs: [/config, /tmp, /data]
+    <<: *caddy
+    command: ["caddy", "file-server", "--root", "/srv", "--listen", ":8080"]
+    volumes:
+      - type: bind
+        source: ./pwa/build
+        target: /srv
+        read_only: true
+        bind:
+          create_host_path: false
+    networks: [frontend]
+
+  api:
+    build:
+      context: ./wallet_api
+      dockerfile: ../Dockerfile.wallet-api
+    environment:
+      WALLET_NETWORK: testnet
+    networks: [api_net]
+    read_only: true
+    cap_drop: [ALL]
+    security_opt: [no-new-privileges:true]
+    healthcheck:
+      test: ["CMD", "python3", "-c", "import urllib.request as u; u.urlopen(u.Request('http://127.0.0.1:8080/v1/health', headers={'Host':'localhost:8443'}),timeout=2)"]
+      interval: 5s
+      timeout: 3s
+      retries: 5
+
+  redis:
+    image: redis:7-alpine@sha256:8da19c7399dca900c6822a1cf30f9d2285585e2c4b457ff4095b0f4500054d3f
+    networks: [data]
+    command: ["redis-server", "--save", "", "--appendonly", "no"]
+    tmpfs: [/data]
+    healthcheck:
+      test: ["CMD", "redis-cli", "ping"]
+      interval: 5s
+
+  firebird:
+    image: firebirdsql/firebird:5.0.4@sha256:1529560400fc7847f015c57fc9d70729c44d9a9d8f9000df19c5ce1950b4c202
+    networks: [data]
+    environment:
+      FIREBIRD_ROOT_PASSWORD_FILE: /run/secrets/db_password
+      FIREBIRD_DATABASE: wallet_testnet.fdb
+    secrets: [db_password]
+    tmpfs: [/var/lib/firebird/data]
+    healthcheck:
+      test: ["CMD-SHELL", "echo 'select 1 from rdb$$database;' | isql -b -user SYSDBA -fetch_password /run/secrets/db_password localhost:/var/lib/firebird/data/wallet_testnet.fdb"]
+      interval: 5s
+      retries: 6
+
+secrets:
+  db_password:
+    file: ./wallet_api/.local/db_password
+volumes:
+  local_ca:
+networks:
+  edge: {}
+  frontend:
+    internal: true
+  api_net:
+    internal: true
+  data:
+    internal: true
