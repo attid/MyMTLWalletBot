@@ -41,16 +41,16 @@ export async function paymentOutcome(
     return "unknown";
   }
 }
-export async function request(path: string) {
+export async function request(
+  path: string,
+  missing = "Аккаунт не найден в Testnet. Проверьте адрес и активацию.",
+) {
   const r = await fetch(horizon + path, {
     credentials: "omit",
     redirect: "error",
     cache: "no-store",
   });
-  if (r.status === 404)
-    throw new PaymentError(
-      "Аккаунт не найден в Testnet. Проверьте адрес и активацию.",
-    );
+  if (r.status === 404) throw new PaymentError(missing);
   if (!r.ok) throw Error(String(r.status));
   return r.json();
 }

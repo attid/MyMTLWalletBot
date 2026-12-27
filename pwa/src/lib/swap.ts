@@ -1,6 +1,6 @@
+import { parseAsset, horizonAsset } from "./assets";
 import {
   Account,
-  Asset,
   Networks,
   Operation,
   TransactionBuilder,
@@ -26,24 +26,6 @@ const scale = 10000000n;
 function format(n: bigint) {
   check(n > 0n && n <= 9223372036854775807n);
   return String(n / scale) + "." + String(n % scale).padStart(7, "0");
-}
-function parseAsset(id: string) {
-  if (id === "native") return Asset.native();
-  const [code, issuer] = id.split(":");
-  check(issuer);
-  const a = new Asset(code, issuer);
-  check(a.toString() === id);
-  return a;
-}
-function routeAsset(data: Record<string, unknown>, prefix = "") {
-  const type = data[prefix + "asset_type"];
-  if (type === "native") return Asset.native();
-  const code = data[prefix + "asset_code"],
-    issuer = data[prefix + "asset_issuer"];
-  check(typeof code === "string" && typeof issuer === "string");
-  const a = new Asset(code, issuer);
-  check(!a.isNative() && a.getAssetType() === type);
-  return a;
 }
 function percent(text: string) {
   requireFunds(
@@ -92,8 +74,8 @@ export function quoteSwap(
   );
   const routes = records.map((r) => {
     check(
-      routeAsset(r, "source_").toString() === sell &&
-        routeAsset(r, "destination_").toString() === buy,
+      horizonAsset(r, "source_").toString() === sell &&
+        horizonAsset(r, "destination_").toString() === buy,
     );
     const send = units(r.source_amount),
       get = units(r.destination_amount);
@@ -103,7 +85,7 @@ export function quoteSwap(
         get > 0n &&
         r.path.length <= 5,
     );
-    return { send, get, path: r.path.map((a) => routeAsset(a)) };
+    return { send, get, path: r.path.map((a) => horizonAsset(a)) };
   });
   const best = routes.reduce((a, b) =>
     (receive ? b.send < a.send : b.get > a.get) ? b : a,

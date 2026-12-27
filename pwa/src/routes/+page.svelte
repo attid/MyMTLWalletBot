@@ -1,4 +1,7 @@
 <script lang="ts">
+  import Orders from "../lib/Orders.svelte";
+  import { currentOrder, type OrderDraft } from "../lib/orders";
+  let orderDraft = $state<OrderDraft>();
   import Updates from "../lib/Updates.svelte";
   import { onMount } from "svelte";
   import Cloud from "../lib/Cloud.svelte";
@@ -364,6 +367,16 @@
     status = "";
     dismiss = false;
     try {
+      const order = send ? orderDraft : undefined;
+      if (send && order?.previous) {
+        await currentOrder(source, order.previous);
+        if (
+          orderDraft !== order ||
+          version !== selectionVersion ||
+          view !== screen
+        )
+          return;
+      }
       const request = send
         ? w.beginSubmission(source, signed, envelope?.raw)
         : { hash: pendingHash, response: w.checkPayment(pendingHash) };
@@ -389,6 +402,7 @@
         return;
       }
       w.forgetPayment(source, request.hash);
+      if (order && outcome === "confirmed" && ready) navigate("Ордера");
       status =
         (outcome === "confirmed" ? "Подтверждено · " : "Платёж отклонён · ") +
         request.hash;
@@ -405,6 +419,7 @@
   }
   function resetDraft() {
     clearRequest();
+    orderDraft = undefined;
     swapQuote = undefined;
     draft = envelope = undefined;
     signed = raw = "";
@@ -516,9 +531,13 @@
               active:
                 screen === item ||
                 (item === "Кошельки" &&
-                  ["Получить", "Перевод", "Подписать", "Обмен"].includes(
-                    screen,
-                  )),
+                  [
+                    "Получить",
+                    "Перевод",
+                    "Подписать",
+                    "Обмен",
+                    "Ордера",
+                  ].includes(screen)),
             }}
             onclick={() => navigate(item)}
           >
@@ -796,6 +815,7 @@
               <button onclick={() => navigate("Подписать")}>
                 Подписать
               </button>{/if}
+            <button onclick={() => navigate("Ордера")}>Ордера</button>
           </div>
         </article>
         {#if common}<p>
@@ -992,6 +1012,22 @@
               }}
             />{/if}
         </section>
+      {:else if screen === "Ордера"}
+        <section>
+          {#key a}
+            <Orders
+              account={a}
+              editable={ready && !remote}
+              review={(draft) => {
+                if (!ready || remote || screen !== "Ордера") return;
+                const view = w.inspectXdr(draft.raw, a);
+                navigate("Подписать");
+                orderDraft = draft;
+                envelope = view;
+              }}
+            />
+          {/key}
+        </section>
       {:else if canSwap && screen === "Обмен"}
         <section>
           <h2>Обмен</h2>
@@ -1084,9 +1120,13 @@
           <h2>
             {signed
               ? "Подпись добавлена"
-              : swapQuote
-                ? "Проверьте обмен"
-                : "Подписать XDR или SEP-7"}
+              : orderDraft
+                ? orderDraft.cancel
+                  ? "Проверьте отмену"
+                  : "Проверьте ордер"
+                : swapQuote
+                  ? "Проверьте обмен"
+                  : "Подписать XDR или SEP-7"}
           </h2>
           <p>Подписант · {remote ? "Сервер" : "На устройстве"}</p>
           <code>{a}</code>
@@ -1153,6 +1193,29 @@
                 </code>
               {/if}
             {/if}
+            {#if orderDraft}
+              {#if orderDraft.previous}
+                <p>
+                  Ордер № {orderDraft.previous.id} · остаток {orderDraft
+                    .previous.amount}
+                  {orderDraft.sell} по цене {orderDraft.previous.price}
+                  {orderDraft.buy}
+                </p>
+              {/if}
+              {#if orderDraft.cancel}
+                <p>
+                  После отправки неисполненный остаток будет снят с продажи.
+                </p>
+              {:else}
+                <p>
+                  Цена за 1 {orderDraft.sell} · {orderDraft.price}
+                  {orderDraft.buy}
+                </p>
+                <p>
+                  При полном исполнении по этой цене ≈ {orderDraft.estimate}
+                </p>
+              {/if}
+            {/if}
             {#if swapQuote}
               <h3>
                 {swapQuote.sent}
@@ -1204,6 +1267,10 @@
                 onclick={() =>
                   run(async () => {
                     const current = envelope!;
+                    if (orderDraft?.previous) {
+                      await currentOrder(a, orderDraft.previous);
+                      if (envelope !== current || !ready) return;
+                    }
                     const result = remote
                       ? await serverSign(remote, current.raw)
                       : w.cosign(a, current.raw);
@@ -1216,12 +1283,17 @@
             {/if}
             <button
               onclick={() => {
-                if (swapQuote) navigate("Обмен");
+                if (orderDraft) navigate("Ордера");
+                else if (swapQuote) navigate("Обмен");
                 else resetDraft();
                 status = "";
               }}
             >
-              {swapQuote ? "К параметрам обмена" : "Новый XDR"}
+              {orderDraft
+                ? "К ордерам"
+                : swapQuote
+                  ? "К параметрам обмена"
+                  : "Новый XDR"}
             </button>
           {/if}
         </section>
