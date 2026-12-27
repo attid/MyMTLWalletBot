@@ -4,6 +4,7 @@ from decimal import Decimal
 from typing import Optional
 
 from stellar_sdk import MuxedAccount, StrKey, TransactionEnvelope
+from stellar_sdk.operation import ManageSellOffer
 from stellar_sdk.xdr import (
     EnvelopeType,
     TransactionEnvelope as XdrTransactionEnvelope,
@@ -254,10 +255,7 @@ def check_xdr(
         if sign_as_source:
             free_wallet_public_key = envelope.transaction.source.account_id
         for operation in envelope.transaction.operations:
-            if (
-                allow_manage_sell_offer
-                and type(operation).__name__ == "ManageSellOffer"
-            ):
+            if allow_manage_sell_offer and isinstance(operation, ManageSellOffer):
                 if (
                     Decimal(operation.amount) != 0
                     and is_native_asset(operation.selling) is not False
