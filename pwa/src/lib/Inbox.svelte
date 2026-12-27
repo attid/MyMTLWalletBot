@@ -3,6 +3,7 @@
   import { onMount } from "svelte";
   let {
     grants,
+    reviewing = $bindable(false),
     active,
     local,
     select,
@@ -11,6 +12,7 @@
     run,
   }: {
     grants: Grant[];
+    reviewing?: boolean;
     active: string;
     local: string[];
     select: (id: string) => Promise<void>;
@@ -25,6 +27,12 @@
     message = $state(""),
     loading = $state(false),
     version = 0;
+  $effect(() => {
+    reviewing = !!selected;
+    return () => {
+      reviewing = false;
+    };
+  });
   const states = {
     pending: "Ожидает подписи",
     queued: "В очереди",

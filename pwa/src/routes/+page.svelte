@@ -1,4 +1,5 @@
 <script lang="ts">
+  import Updates from "../lib/Updates.svelte";
   import { onMount } from "svelte";
   import Cloud from "../lib/Cloud.svelte";
   let restoring = $state(false);
@@ -120,7 +121,10 @@
   let timer: ReturnType<typeof setTimeout>;
 
   let external = $state(false);
-  let updateAvailable = $state(false);
+  let updating = $state(false);
+  let nextBuild = $state(""),
+    reviewing = $state(false),
+    linking = $state(false);
   let screen = $state("Кошельки"),
     mode = $state("Создать"),
     name = $state(""),
@@ -225,18 +229,8 @@
       }
     };
     window.addEventListener("storage", storage);
-    const changed = () => {
-      updateAvailable = true;
-    };
-    const sw = navigator.serviceWorker;
-    if (sw?.controller) sw.addEventListener("controllerchange", changed);
     const update = () => {
       if (ready && Date.now() >= deadline) lock();
-      if (!document.hidden)
-        void sw
-          ?.getRegistration()
-          .then((r) => r?.update())
-          .catch(() => {});
     };
     document.addEventListener("visibilitychange", update);
     update();
@@ -250,7 +244,6 @@
       .catch(() => (device = false));
     return () => {
       window.removeEventListener("storage", storage);
-      sw?.removeEventListener("controllerchange", changed);
       document.removeEventListener("visibilitychange", update);
       lock();
     };
@@ -316,12 +309,16 @@
   bind:online
 />
 <main>
-  <header><b><i>M</i> MTL Wallet</b><strong>TESTNET</strong></header>
-  <fieldset disabled={busy}>
-    {#if updateAvailable}<aside>
-        Доступно обновление. Завершите текущую операцию и перезагрузите
-        страницу.
-      </aside>{/if}
+  <header>
+    <b><i>M</i> MTL Wallet</b>{#if nextBuild}<button
+        class="update-link"
+        disabled={updating}
+        onclick={() => document.querySelector("footer")?.scrollIntoView()}
+      >
+        Обновление ↓
+      </button>{/if}<strong>TESTNET</strong>
+  </header>
+  <fieldset disabled={busy || updating}>
     {#if a}
       <nav>
         {#each ["Кошельки", "История", "Настройки"] as item}
@@ -363,6 +360,7 @@
     <div role="status">{busy ? "Подождите…" : status}</div>
     <Link
       bind:registered
+      bind:linking
       show={(!restoring && screen === "Добавить") || screen === "Настройки"}
       {change}
     />
@@ -503,6 +501,7 @@
       {#if screen === "Кошельки"}
         {#if grants.some((g) => g.capabilities.includes("inbox"))}
           {#key grants}<Inbox
+              bind:reviewing
               {grants}
               active={ready ? a : ""}
               local={accounts.filter((id) => !w.readonly(id))}
@@ -1023,7 +1022,27 @@
       {/if}
     {/if}
   </fieldset>
-  <footer>Stellar Testnet · B4.7f · Только тестовые средства</footer>
+  <footer>
+    Stellar Testnet · B4.7g · Только тестовые средства<Updates
+      lock={() => {
+        if (a) lock();
+      }}
+      bind:updating
+      bind:next={nextBuild}
+      safe={!busy &&
+        !linking &&
+        !reviewing &&
+        !restoring &&
+        (screen === "Кошельки" ||
+          (!a &&
+            screen === "Добавить" &&
+            !secret &&
+            !password &&
+            !recovery &&
+            !to &&
+            !files))}
+    />
+  </footer>
 </main>
 
 <style>
@@ -1046,6 +1065,20 @@
     display: flex;
     align-items: center;
     gap: 8px;
+  }
+  .update-link {
+    padding: 6px 8px;
+    font-size: 12px;
+    margin-left: auto;
+    white-space: nowrap;
+  }
+  @media (max-width: 410px) {
+    header:has(.update-link) {
+      flex-wrap: wrap;
+    }
+    header:has(.update-link) b {
+      font-size: 16px;
+    }
   }
   header {
     justify-content: space-between;

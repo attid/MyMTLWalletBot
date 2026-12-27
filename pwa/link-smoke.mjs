@@ -23,7 +23,14 @@ const browser = await chromium.launch({
   args: ["--ignore-certificate-errors-spki-list=" + pin],
 });
 import { execFileSync } from "node:child_process";
-import { Keypair } from "@stellar/stellar-sdk/base";
+import {
+  Keypair,
+  TransactionBuilder,
+  Account,
+  Operation,
+  Asset,
+  Networks,
+} from "@stellar/stellar-sdk/base";
 import { randomInt } from "node:crypto";
 const interrupt = process.env.MTL_DEMO_PAYMENT === "revoke";
 const lost = process.env.MTL_DEMO_PAYMENT === "lost";
@@ -390,6 +397,64 @@ try {
       if (!destination)
         await page.getByText("5.0000000 XLM", { exact: true }).waitFor();
       await shot("local");
+      if (!destination) {
+        const source = observed.publicKey();
+        const expires = Math.floor(Date.now() / 1000) + 300;
+        const tx = new TransactionBuilder(new Account(source, "1"), {
+          fee: "100",
+          networkPassphrase: Networks.TESTNET,
+          timebounds: { minTime: 0, maxTime: expires },
+        })
+          .addOperation(
+            Operation.payment({
+              destination: Keypair.random().publicKey(),
+              asset: Asset.native(),
+              amount: "0.125",
+            }),
+          )
+          .build();
+        await page.route("**/api/v1/inbox/list", (r) =>
+          r.fulfill({
+            json: {
+              items: [
+                {
+                  source,
+                  expires,
+                  state: "pending",
+                  purpose: "payment",
+                  network: "testnet",
+                  requestId: "x".repeat(32),
+                  unsignedXdr: tx.toXDR(),
+                  txHash: Buffer.from(tx.hash()).toString("hex"),
+                },
+              ],
+            },
+          }),
+        );
+        await click("Обновить заявки");
+        await click("Проверить платёж");
+        await page.route("**/_app/version.json", (r) =>
+          r.fulfill({ json: { version: "1999999999999" } }),
+        );
+        await click("Проверить обновления");
+        await page.getByText(/Завершите операцию/).waitFor();
+        assert.equal(
+          await page
+            .getByRole("button", { name: "Обновить PWA", exact: true })
+            .count(),
+          0,
+        );
+        await click("Закрыть");
+        await page
+          .getByRole("button", { name: "Обновить PWA", exact: true })
+          .waitFor();
+        await page.unroute("**/_app/version.json");
+        await page.unroute("**/api/v1/inbox/list");
+        await click("Проверить обновления");
+        await page.getByText("Установлена актуальная сборка.").waitFor();
+        await click("Обновить заявки");
+        console.log("Update blocked during inbox review");
+      }
       if (destination) {
         const create = () =>
           bot(rid, index, [

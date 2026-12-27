@@ -14,10 +14,12 @@
   } from "./link";
   let {
     show,
+    linking = $bindable(false),
     registered = $bindable(false),
     change,
   }: {
     show: boolean;
+    linking?: boolean;
     registered: boolean;
     change: (rows: Grant[], focus: boolean) => Promise<void>;
   } = $props();
@@ -90,6 +92,7 @@
   let pending = $state<Awaited<ReturnType<typeof startLink>>>();
   $effect(() => {
     registered = count > 0;
+    linking = waiting || opened || busy;
   });
   onMount(() => {
     const visible = () => {
