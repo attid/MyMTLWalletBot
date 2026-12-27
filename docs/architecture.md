@@ -8,6 +8,10 @@ This repository is a uv workspace with three packages:
 - `webapp/`: FastAPI signing webapp.
 - `shared/`: shared schemas/constants used by bot and webapp.
 
+The static `pwa/` client and the isolated `wallet_api/` Testnet service live
+outside the main uv workspace. See the [MTL App requirements review](plans/2026-12-26-mtl-app-readiness.md)
+for module boundaries, verification results and remaining work.
+
 ## Bot Layering
 
 The bot code follows a practical clean-architecture split:
