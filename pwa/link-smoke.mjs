@@ -26,6 +26,7 @@ import { execFileSync } from "node:child_process";
 import {
   Keypair,
   TransactionBuilder,
+  Transaction,
   Account,
   Operation,
   Asset,
@@ -728,9 +729,14 @@ try {
         ),
         410,
       );
+      const envelope = await page.getByLabel("Подписанный XDR").inputValue();
+      const expected = Buffer.from(
+        new Transaction(envelope, Networks.TESTNET).hash(),
+      ).toString("hex");
       await click("Отправить в Testnet");
       const result = page.getByText(/^Подтверждено · /);
       await result.waitFor();
+      assert.equal(await result.innerText(), "Подтверждено · " + expected);
       console.log(await result.innerText());
       if (process.env.MTL_SHOTS)
         await page.screenshot({

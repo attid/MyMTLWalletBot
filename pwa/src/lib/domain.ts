@@ -238,3 +238,14 @@ export function movements(raw: string | undefined, owner: string) {
     return [];
   }
 }
+
+export function signedHash(raw: string, source: string) {
+  const tx = new Transaction(raw, Networks.TESTNET);
+  const hash = tx.hash();
+  check(
+    tx.source === source &&
+      tx.signatures.length === 1 &&
+      Keypair.fromPublicKey(source).verify(hash, tx.signatures[0].signature),
+  );
+  return Array.from(hash, (b) => b.toString(16).padStart(2, "0")).join("");
+}

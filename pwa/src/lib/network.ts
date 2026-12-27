@@ -1,11 +1,48 @@
-import { movements } from "./domain";
-import { describe, prepare, PaymentError, type Snapshot } from "./domain";
-import { address, check } from "./domain";
+import {
+  address,
+  check,
+  describe,
+  movements,
+  prepare,
+  PaymentError,
+  type Snapshot,
+} from "./domain";
 const horizon = "https://horizon-testnet.stellar.org";
-async function request(path: string, body?: URLSearchParams) {
+export type Outcome = "confirmed" | "rejected" | "unknown";
+export async function paymentOutcome(
+  hash: string,
+  tx?: string,
+): Promise<Outcome> {
+  check(/^[0-9a-f]{64}$/.test(hash));
+  const sending = tx !== undefined;
+  try {
+    const response = await fetch(
+      horizon + "/transactions" + (sending ? "" : "/" + hash),
+      {
+        method: sending ? "POST" : "GET",
+        body: sending ? new URLSearchParams({ tx }) : undefined,
+        credentials: "omit",
+        redirect: "error",
+        cache: "no-store",
+        signal: AbortSignal.timeout(15000),
+      },
+    );
+    const data = await response.json();
+    if (
+      response.status === 400 &&
+      sending &&
+      data?.extras?.result_codes?.transaction === "tx_failed"
+    )
+      return "rejected";
+    if (response.status !== 200 || data?.hash !== hash) return "unknown";
+    if (data.successful === true) return "confirmed";
+    return data.successful === false ? "rejected" : "unknown";
+  } catch {
+    return "unknown";
+  }
+}
+async function request(path: string) {
   const r = await fetch(horizon + path, {
-    method: body ? "POST" : "GET",
-    body,
     credentials: "omit",
     redirect: "error",
     cache: "no-store",
@@ -35,11 +72,6 @@ export async function balance(a: string) {
     seq: String(data.sequence),
     date: new Date().toISOString(),
   };
-}
-export async function submit(tx: string) {
-  const data = await request("/transactions", new URLSearchParams({ tx }));
-  check(data.successful === true && /^[a-f0-9]{64}$/.test(data.hash));
-  return data.hash as string;
 }
 export async function build(
   a: string,

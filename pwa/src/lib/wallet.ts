@@ -1,10 +1,26 @@
 import { pack } from "./container";
-import { address, check, key, PaymentError, review, sign } from "./domain";
+import {
+  address,
+  check,
+  key,
+  PaymentError,
+  review,
+  sign,
+  signedHash,
+} from "./domain";
 import { seal, openBox, prf } from "./vault";
-import { balance, build, history, submit } from "./network";
+import { balance, build, history, paymentOutcome } from "./network";
 import { groupSlot, groupInfo, groupSession, configure, detach } from "./group";
 import QR from "qrcode";
 const prefix = "mtl-test-v1/";
+const pendingPrefix = "mtl-testnet-pending/";
+function pending(a: string) {
+  const value = localStorage.getItem(pendingPrefix + a);
+  return value && /^[0-9a-f]{64}$/.test(value) ? value : "";
+}
+function forgetPayment(a: string, hash: string) {
+  if (pending(a) === hash) localStorage.removeItem(pendingPrefix + a);
+}
 export function wallet() {
   let active: ReturnType<typeof key> | undefined;
   let generation = 0;
@@ -151,6 +167,7 @@ export function wallet() {
       for (const field of [
         "device/",
         "verified/",
+        pendingPrefix,
         "timeout/",
         "assets/",
         "balance/",
@@ -182,7 +199,23 @@ export function wallet() {
       );
     },
     review,
-    submit,
+    pending,
+    beginSubmission(a: string, tx: string) {
+      const hash = signedHash(tx, a);
+      const slot = pendingPrefix + a;
+      if (pending(a))
+        throw new PaymentError("Сначала проверьте предыдущий платёж.");
+      try {
+        localStorage.setItem(slot, hash);
+      } catch {
+        throw new PaymentError(
+          "Не удалось сохранить хеш. Платёж не отправлен.",
+        );
+      }
+      return { hash, response: paymentOutcome(hash, tx) };
+    },
+    checkPayment: (hash: string) => paymentOutcome(hash),
+    forgetPayment,
     history,
     balance,
     build,

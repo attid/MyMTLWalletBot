@@ -1,6 +1,6 @@
 import { seal } from "./src/lib/vault";
 import { test, expect } from "@playwright/test";
-import { key, payment } from "./src/lib/domain";
+import { key, payment, signedHash } from "./src/lib/domain";
 test("offline payment and recovery", async ({ page, context, browser }) => {
   page.on("pageerror", (e) => console.log(e.message));
   const k = key(),
@@ -10,7 +10,13 @@ test("offline payment and recovery", async ({ page, context, browser }) => {
     r.fulfill({
       json:
         r.request().method() === "POST"
-          ? { successful: true, hash: "a".repeat(64) }
+          ? {
+              successful: true,
+              hash: signedHash(
+                new URLSearchParams(r.request().postData()!).get("tx")!,
+                a,
+              ),
+            }
           : {
               account_id: a,
               sequence: "1",
@@ -508,3 +514,130 @@ test("group unlock, isolated personal fallback and shortest timeout", async ({
   for (const value of [app, ...passwords, ...accounts.map((k) => k.secret())])
     expect(storage).not.toContain(value);
 });
+
+for (const scenario of ["mismatch", "lost", "late", "draft", "rejected"]) {
+  test("direct payment " + scenario, async ({ page }) => {
+    const k = key(),
+      a = k.publicKey(),
+      other = key().publicKey(),
+      pass = "temporary test password";
+    let posts = 0,
+      reads = 0,
+      hash = "";
+    let release!: () => void;
+    const gate = new Promise<void>((resolve) => {
+      release = resolve;
+    });
+    await page.route(
+      "https://horizon-testnet.stellar.org/**",
+      async (route) => {
+        const req = route.request();
+        if (req.method() === "POST") {
+          posts++;
+          const signed = new URLSearchParams(req.postData()!).get("tx")!;
+          hash = signedHash(signed, a);
+          if (scenario === "lost") return route.abort();
+          if (scenario === "late" || scenario === "draft") await gate;
+          if (scenario === "rejected")
+            return route.fulfill({
+              status: 400,
+              json: { extras: { result_codes: { transaction: "tx_failed" } } },
+            });
+          return route.fulfill({
+            json: {
+              hash: scenario === "mismatch" ? "a".repeat(64) : hash,
+              successful: true,
+            },
+          });
+        }
+        if (req.url().includes("/transactions/")) {
+          expect(req.url()).toBe(
+            "https://horizon-testnet.stellar.org/transactions/" + hash,
+          );
+          reads++;
+          if (reads === 1) return route.fulfill({ status: 404, json: {} });
+          return route.fulfill({ json: { hash, successful: true } });
+        }
+        return route.fulfill({
+          json: {
+            account_id: a,
+            sequence: "1",
+            balances: [{ asset_type: "native", balance: "10.0000000" }],
+          },
+        });
+      },
+    );
+    const button = (name: string) =>
+      page.getByRole("button", { name, exact: true });
+    await page.goto("/");
+    await button("Импорт").click();
+    await page.getByLabel(/Локальный пароль/).fill(pass);
+    await page.getByLabel("Тестовый секрет").fill(k.secret());
+    await button("Импорт ключа").click();
+    await page.getByText("ЛОКАЛЬНЫЙ · ЗАКРЫТ").waitFor();
+    await page.getByLabel("Локальный пароль").fill(pass);
+    await button("Открыть").click();
+    await button("Перевод").click();
+    const raw = payment(a, "1", other, "1");
+    await page.getByLabel("XDR", { exact: true }).fill(raw);
+    await button("Проверить XDR").click();
+    await button("Подтвердить и подписать").click();
+    const signed = await page.getByLabel("Подписанный XDR").inputValue();
+    await button("Отправить в Testnet").evaluate((el) => {
+      (el as HTMLButtonElement).click();
+      (el as HTMLButtonElement).click();
+    });
+    await expect.poll(() => posts).toBe(1);
+    expect(hash).toBe(signedHash(signed, a));
+    if (scenario === "rejected") {
+      await expect(page.getByText("Платёж отклонён · " + hash)).toBeVisible();
+      await expect(button("Проверить статус")).toHaveCount(0);
+      return;
+    }
+    if (scenario === "draft") {
+      await button("Перевод").click();
+      await page.getByLabel("Сумма").fill("2");
+      release();
+      await expect(page.getByText("Статус неизвестен")).toBeVisible();
+      await expect(page.getByLabel("Сумма")).toHaveValue("2");
+    }
+    if (scenario === "late") {
+      await button("Перевод").click();
+      await page.getByLabel("Сумма").fill("2");
+      await button("Заблокировать").click();
+      await button("+ Добавить").click();
+      await button("Наблюдение").click();
+      await page.getByLabel("Наблюдение").fill(other);
+      await button("Наблюдать").click();
+      await expect(page.getByLabel("Аккаунт")).toHaveValue(other);
+      const reply = page.waitForResponse(
+        (r) => r.request().method() === "POST",
+      );
+      release();
+      await reply;
+      await expect(page.getByText(hash, { exact: false })).toHaveCount(0);
+      await page.getByLabel("Аккаунт").selectOption(a);
+    }
+    await expect(page.getByText("Статус неизвестен")).toBeVisible();
+    await expect(page.getByText(hash, { exact: true })).toBeVisible();
+    await expect(page.getByText(/Подтверждено/)).toHaveCount(0);
+    const storage = await page.evaluate(() => JSON.stringify(localStorage));
+    expect(storage).toContain(hash);
+    expect(storage).not.toContain(signed);
+    expect(storage).not.toContain(raw);
+    if (scenario === "mismatch" && process.env.MTL_SHOTS)
+      await page.screenshot({
+        path: process.env.MTL_SHOTS + "/unknown.png",
+        fullPage: true,
+      });
+    await page.reload();
+    await page.getByLabel("Аккаунт").selectOption(a);
+    await button("Проверить статус").click();
+    await expect(page.getByText(/Horizon пока не подтвердил/)).toBeVisible();
+    await button("Проверить статус").click();
+    await expect(page.getByText("Подтверждено · " + hash)).toBeVisible();
+    expect(posts).toBe(1);
+    expect(reads).toBe(2);
+    await expect(button("Проверить статус")).toHaveCount(0);
+  });
+}

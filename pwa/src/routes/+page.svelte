@@ -106,6 +106,7 @@
     lock();
     accounts = w.list();
     a = "";
+    pendingHash = "";
     qr = cache = name = "";
     records = [];
     assets = [];
@@ -144,6 +145,8 @@
     group = w.groupInfo(a);
   }
   function resetScreen() {
+    selectionVersion++;
+    dismiss = false;
     deadline = 0;
     clearTimeout(timer);
     ready = common = personal = false;
@@ -178,6 +181,7 @@
     group = w.groupInfo(id);
     accounts = w.list();
     a = id;
+    pendingHash = w.pending(id);
     seconds = w.timeout(id);
     verified = w.verified(id);
     name = grant ? alias(grant) : w.name(id);
@@ -223,6 +227,7 @@
   }
   onMount(() => {
     const storage = (event: StorageEvent) => {
+      if (a) pendingHash = w.pending(a);
       if (a && w.affectsAccess(a, event.key)) {
         lock();
         location.reload();
@@ -249,6 +254,59 @@
     };
   });
 
+  let selectionVersion = 0;
+  let pendingHash = $state(""),
+    inFlight = $state(""),
+    dismiss = $state(false);
+  async function sendOrCheck(send: boolean) {
+    if (inFlight || busy || updating) return;
+    if (send ? !signed || pendingHash : !pendingHash) return;
+    const source = a,
+      version = selectionVersion;
+    let view = screen;
+    inFlight = source;
+    status = "";
+    dismiss = false;
+    try {
+      const request = send
+        ? w.beginSubmission(source, signed)
+        : { hash: pendingHash, response: w.checkPayment(pendingHash) };
+      if (send) {
+        pendingHash = request.hash;
+        resetDraft();
+        to = amount = memo = "";
+        navigate("Кошельки");
+        view = screen;
+      }
+      const outcome = await request.response;
+      if (
+        a !== source ||
+        selectionVersion !== version ||
+        screen !== view ||
+        w.pending(source) !== request.hash
+      )
+        return;
+      if (outcome === "unknown") {
+        if (!send)
+          status =
+            "Horizon пока не подтвердил результат. Повторите проверку позже.";
+        return;
+      }
+      w.forgetPayment(source, request.hash);
+      status =
+        (outcome === "confirmed" ? "Подтверждено · " : "Платёж отклонён · ") +
+        request.hash;
+    } catch (error) {
+      if (a === source && selectionVersion === version && screen === view)
+        status =
+          error instanceof w.PaymentError
+            ? error.message
+            : "Не удалось проверить платёж. Сверьте историю перед повтором.";
+    } finally {
+      inFlight = "";
+      if (a === source) pendingHash = w.pending(a);
+    }
+  }
   function resetDraft() {
     draft = undefined;
     signed = raw = "";
@@ -498,6 +556,44 @@
           + Добавить
         </button>
       </div>
+      {#if pendingHash}
+        <section class="receipt">
+          {#if inFlight === a}
+            <b>Ожидаем ответ Horizon…</b>
+          {:else}
+            <b>Статус неизвестен</b>
+            <p>
+              Платёж мог пройти. Проверьте его по хешу перед новой отправкой.
+            </p>
+          {/if}
+          <code>{pendingHash}</code>
+          {#if inFlight !== a}
+            <button disabled={!!inFlight} onclick={() => sendOrCheck(false)}>
+              Проверить статус
+            </button>
+            {#if dismiss}
+              <p>
+                Это не отменит платёж. Если он уже прошёл, новый перевод может
+                списать средства ещё раз.
+              </p>
+              <button
+                onclick={() => {
+                  w.forgetPayment(a, pendingHash);
+                  pendingHash = w.pending(a);
+                  dismiss = false;
+                }}
+              >
+                Убрать после сверки
+              </button>
+              <button onclick={() => (dismiss = false)}>Отмена</button>
+            {:else}
+              <button class="secondary" onclick={() => (dismiss = true)}>
+                Я проверил историю
+              </button>
+            {/if}
+          {/if}
+        </section>
+      {/if}
       {#if screen === "Кошельки"}
         {#if grants.some((g) => g.capabilities.includes("inbox"))}
           {#key grants}<Inbox
@@ -870,13 +966,8 @@
                 Копировать
               </button>
               <button
-                onclick={() =>
-                  run(async () => {
-                    status = "Подтверждено · " + (await w.submit(signed));
-                    signed = "";
-                    draft = undefined;
-                    raw = "";
-                  })}
+                disabled={!!pendingHash || !!inFlight}
+                onclick={() => sendOrCheck(true)}
               >
                 Отправить в Testnet
               </button>
@@ -1023,13 +1114,14 @@
     {/if}
   </fieldset>
   <footer>
-    Stellar Testnet · B4.7g · Только тестовые средства<Updates
+    Stellar Testnet · B4.8 · Только тестовые средства<Updates
       lock={() => {
         if (a) lock();
       }}
       bind:updating
       bind:next={nextBuild}
       safe={!busy &&
+        !inFlight &&
         !linking &&
         !reviewing &&
         !restoring &&
