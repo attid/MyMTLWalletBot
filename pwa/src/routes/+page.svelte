@@ -257,7 +257,25 @@
     device = $state(false),
     enrolled = $state(false);
   const modes = ["Создать", "Импорт", "Из копии", "Наблюдение"];
+  let requesting = $state(false),
+    requestAsset = $state("native"),
+    requestAmount = $state(""),
+    requestMemo = $state("");
+  let invoice = $state<Awaited<ReturnType<typeof w.invoice>>>();
+  const receiveTokens = $derived(
+    assets.filter((item) => item.transfer && item.issuer),
+  );
+  async function createInvoice() {
+    const version = selectionVersion;
+    const result = await w.invoice(a, requestAsset, requestAmount, requestMemo);
+    if (version === selectionVersion && screen === "Получить" && requesting)
+      invoice = result;
+  }
   function navigate(next: string) {
+    requesting = false;
+    requestAsset = "native";
+    requestAmount = requestMemo = "";
+    invoice = undefined;
     status = password = secret = recovery = "";
     checking = false;
     files = undefined;
@@ -976,15 +994,114 @@
       {:else if screen === "Получить"}
         <section>
           <h2>Получить средства</h2>
-          <img src={qr} alt="QR адреса" /><code>{a}</code><button
-            onclick={() =>
-              run(async () => {
-                await navigator.clipboard.writeText(a);
-                status = "Адрес скопирован";
-              })}
-          >
-            Скопировать адрес
-          </button>
+          {#if !requesting}
+            <img src={qr} alt="QR адреса" /><code>{a}</code><button
+              onclick={() =>
+                run(async () => {
+                  await navigator.clipboard.writeText(a);
+                  status = "Адрес скопирован";
+                })}
+            >
+              Скопировать адрес
+            </button>
+
+            <button
+              onclick={() => {
+                requesting = true;
+                status = "";
+              }}
+            >
+              Запросить платёж
+            </button>
+          {:else if invoice}
+            <img class="invoice" src={invoice.image} alt="Платёжный QR SEP-7" />
+            <h3>
+              {requestAmount.trim().replace(",", ".") ||
+                "Сумму укажет отправитель"} · {requestAsset === "native"
+                ? "XLM"
+                : requestAsset.split(":")[0]}
+            </h3>
+            {#if requestMemo}<p>Memo · <bdi>{requestMemo}</bdi></p>{/if}
+            <p>Получатель</p>
+            <code>{a}</code>
+            {#if requestAsset !== "native"}<p>Эмитент</p>
+              <code>{requestAsset.split(":")[1]}</code>{/if}
+            <button
+              onclick={() =>
+                run(async () => {
+                  await navigator.clipboard.writeText(invoice!.uri);
+                  status = "Ссылка SEP-7 скопирована";
+                })}
+            >
+              Скопировать ссылку SEP-7
+            </button>
+            <a href={invoice.image} download="stellar-testnet-payment.png">
+              Скачать QR
+            </a>
+            <button
+              class="light"
+              onclick={() => {
+                invoice = undefined;
+                status = "";
+              }}
+            >
+              Изменить запрос
+            </button>
+          {:else}
+            <label>
+              Актив<select bind:value={requestAsset}>
+                <option value="native">XLM · Stellar</option>
+                {#each receiveTokens as token}<option value={token.id}>
+                    {token.code} · {token.issuer?.slice(
+                      0,
+                      6,
+                    )}…{token.issuer?.slice(-6)}
+                  </option>{/each}
+              </select>
+            </label>
+            {#if requestAsset !== "native"}<p>Эмитент</p>
+              <code>{requestAsset.split(":")[1]}</code>{/if}
+            <button
+              class="light"
+              onclick={() =>
+                run(async () => {
+                  await refresh();
+                  if (
+                    requestAsset !== "native" &&
+                    !receiveTokens.some((x) => x.id === requestAsset)
+                  ) {
+                    requestAsset = "native";
+                    requestAmount = "";
+                    status =
+                      "Актив больше недоступен. Проверьте выбор и сумму.";
+                  }
+                })}
+            >
+              Обновить список активов
+            </button>
+            <label>
+              Сумма<input
+                inputmode="decimal"
+                placeholder="Укажет отправитель"
+                bind:value={requestAmount}
+              />
+            </label>
+            <label>
+              Memo<input placeholder="Необязательно" bind:value={requestMemo} />
+            </label>
+            <p>
+              <small>
+                До 28 байт. Memo будет видно в ссылке и в сети после оплаты.
+              </small>
+            </p>
+            <button onclick={() => run(createInvoice)}>Создать QR</button>
+          {/if}
+          {#if requesting}<button
+              class="light"
+              onclick={() => navigate("Получить")}
+            >
+              Показать QR адреса
+            </button>{/if}
         </section>
       {:else if screen === "Настройки"}
         <section>
@@ -1780,6 +1897,16 @@
     display: block;
     margin: 18px 0;
     font-size: 14px;
+  }
+  .invoice {
+    width: 100%;
+    max-width: 360px;
+    image-rendering: pixelated;
+  }
+  a[download] {
+    display: block;
+    margin: 16px 0;
+    color: #00675f;
   }
   img {
     width: 210px;

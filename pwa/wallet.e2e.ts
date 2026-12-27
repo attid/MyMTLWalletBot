@@ -131,6 +131,26 @@ test("names, switch and watch-only isolation", async ({ page }) => {
   await expect(button("Резервная копия")).toHaveCount(0);
   await button("Получить").click();
   await expect(page.getByAltText("QR адреса")).toBeVisible();
+  await button("Запросить платёж").click();
+  await page.getByLabel("Сумма").fill("1,25");
+  await page.getByLabel("Memo").fill("Тест & +");
+  await button("Создать QR").click();
+  await expect(page.getByAltText("Платёжный QR SEP-7")).toBeVisible();
+  await page.context().grantPermissions(["clipboard-read", "clipboard-write"]);
+  await button("Скопировать ссылку SEP-7").click();
+  await expect(page.getByText("Ссылка SEP-7 скопирована")).toBeVisible();
+  const uri = new URL(
+    await page.evaluate(() => navigator.clipboard.readText()),
+  );
+  expect(uri.protocol).toBe("web+stellar:");
+  expect(uri.pathname).toBe("pay");
+  expect(uri.searchParams.get("destination")).toBe(other);
+  expect(uri.searchParams.get("amount")).toBe("1.25");
+  expect(uri.searchParams.get("memo")).toBe("Тест & +");
+  await button("Изменить запрос").click();
+  await expect(page.getByLabel("Сумма")).toHaveValue("1,25");
+  await button("Показать QR адреса").click();
+  await expect(page.getByAltText("QR адреса")).toBeVisible();
   await page.reload();
   await page.getByLabel("Аккаунт").selectOption(id);
   await expect(

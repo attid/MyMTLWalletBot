@@ -13,6 +13,7 @@ import {
 import { seal, openBox, prf } from "./vault";
 import { balance, build, history, paymentOutcome } from "./network";
 import { groupSlot, groupInfo, groupSession, configure, detach } from "./group";
+import { paymentUri } from "./sep7";
 import QR from "qrcode";
 const prefix = "mtl-test-v1/";
 const pendingPrefix = "mtl-testnet-pending/";
@@ -231,6 +232,10 @@ export function wallet() {
       Object.keys(localStorage)
         .filter((k) => k.startsWith(prefix))
         .map((k) => address(k.slice(prefix.length))),
+    async invoice(a: string, asset: string, amount: string, memo: string) {
+      const uri = paymentUri(a, asset, amount, memo);
+      return { uri, image: await QR.toDataURL(uri, { width: 720 }) };
+    },
     qr: (a: string) => QR.toDataURL(address(a)),
     watch: (a: string) => add(address(a), "watch"),
     readonly: (a: string) => localStorage.getItem(prefix + a) === "watch",

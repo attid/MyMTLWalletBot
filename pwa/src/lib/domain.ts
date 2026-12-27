@@ -154,6 +154,13 @@ export function describe(line: Line) {
     transfer: native || line.is_authorized === true,
   };
 }
+export function validateMemo(memo: string) {
+  requireFunds(
+    new TextEncoder().encode(memo).length <= 28 &&
+      !/[\p{C}\p{Zl}\p{Zp}]/u.test(memo),
+    "Memo допускает до 28 байт текста без управляющих символов.",
+  );
+}
 export function prepare(
   a: string,
   to: string,
@@ -169,11 +176,7 @@ export function prepare(
     n > 0n && a !== to,
     "Укажите положительную сумму и другой адрес.",
   );
-  requireFunds(
-    new TextEncoder().encode(memo).length <= 28 &&
-      !/[\p{C}\p{Zl}\p{Zp}]/u.test(memo),
-    "Memo допускает до 28 байт текста без управляющих символов.",
-  );
+  validateMemo(memo);
   const native = from.balances.find((l) => l.asset_type === "native")!;
   const line = from.balances.find((l) => describe(l).id === id);
   requireFunds(

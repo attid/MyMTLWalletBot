@@ -8,7 +8,15 @@ import {
 } from "@stellar/stellar-sdk/base";
 import { parse } from "smol-toml";
 import peers from "../../sep7-origins.js";
-import { address, check, PaymentError } from "./domain";
+import { parseAsset } from "./assets";
+import {
+  address,
+  check,
+  PaymentError,
+  units,
+  requireFunds,
+  validateMemo,
+} from "./domain";
 import { balance, build } from "./network";
 import { inspectXdr, externalHash } from "./external";
 
@@ -234,4 +242,34 @@ export async function deliver(
     signal: AbortSignal.timeout(12000),
   });
   if (!response.ok) fail("Сервис не подтвердил получение XDR.");
+}
+
+export function paymentUri(
+  destination: string,
+  id: string,
+  input: string,
+  memo: string,
+) {
+  const asset = parseAsset(id);
+  const amount = input.trim().replace(",", ".");
+  const fields = new URLSearchParams({
+    destination: address(destination),
+    network_passphrase: Networks.TESTNET,
+    asset_code: asset.code,
+  });
+  if (asset.issuer) fields.set("asset_issuer", asset.issuer);
+  if (amount) {
+    const n = units(amount);
+    requireFunds(
+      n > 0n && n <= 9223372036854775807n,
+      "Введите положительную сумму в пределах Stellar.",
+    );
+    fields.set("amount", amount);
+  }
+  if (memo) {
+    validateMemo(memo);
+    fields.set("memo_type", "MEMO_TEXT");
+    fields.set("memo", memo);
+  }
+  return "web+stellar:pay?" + fields.toString().replaceAll("+", "%20");
 }

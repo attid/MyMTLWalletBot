@@ -2,7 +2,7 @@ import { expect, test, vi, afterEach } from "vitest";
 import { Networks, Transaction } from "@stellar/stellar-sdk/base";
 import { key, payment } from "./domain";
 import { cosign } from "./external";
-import { parseUri, prepareUri, deliver } from "./sep7";
+import { paymentUri, parseUri, prepareUri, deliver } from "./sep7";
 const signer = key(),
   a = signer.publicKey(),
   b = key().publicKey();
@@ -140,4 +140,28 @@ test("failed callback is not retried or redirected", async () => {
     /не подтвердил/,
   );
   expect(send).toHaveBeenCalledTimes(1);
+});
+test("payment QR encodes the full asset, exact amount and UTF-8 memo", () => {
+  const uri = paymentUri(a, "DEMO:" + b, "0,0000001", "Привет + & #?%");
+  const { field, needsAmount, missingNetwork, pay } = parseUri(uri);
+  expect(pay).toBe(true);
+  expect(needsAmount).toBe(false);
+  expect(missingNetwork).toBe(false);
+  expect(field("destination")).toBe(a);
+  expect(field("asset_code")).toBe("DEMO");
+  expect(field("asset_issuer")).toBe(b);
+  expect(field("amount")).toBe("0.0000001");
+  expect(field("memo")).toBe("Привет + & #?%");
+  expect(field("memo_type")).toBe("MEMO_TEXT");
+});
+test("native QR permits an open amount and rejects invalid fields", () => {
+  const { field, needsAmount } = parseUri(paymentUri(a, "native", "", ""));
+  expect(needsAmount).toBe(true);
+  expect(field("asset_code")).toBe("XLM");
+  expect(field("asset_issuer")).toBe("");
+  expect(field("memo_type")).toBe("");
+  for (const amount of ["0", "-1", "1.00000001", "922337203685.4775808"])
+    expect(() => paymentUri(a, "native", amount, "")).toThrow();
+  for (const memo of ["я".repeat(15), "a\nb"])
+    expect(() => paymentUri(a, "native", "1", memo)).toThrow(/Memo/);
 });
