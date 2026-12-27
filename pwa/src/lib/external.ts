@@ -1,9 +1,5 @@
-import {
-  Asset,
-  Keypair,
-  Networks,
-  Transaction,
-} from "@stellar/stellar-sdk/base";
+import { networkPassphrase } from "./stellar-network";
+import { Asset, Keypair, Transaction } from "@stellar/stellar-sdk/base";
 import { check, PaymentError } from "./domain";
 
 const hex = (bytes: Uint8Array) =>
@@ -20,7 +16,7 @@ function readable(value: string) {
 
 function decode(raw: string) {
   check(raw.length <= 65536);
-  const tx = new Transaction(raw, Networks.TESTNET);
+  const tx = new Transaction(raw, networkPassphrase);
   const envelope = tx.toEnvelope();
   check(tx.toXDR() === raw && envelope.type === "envelopeTypeTx");
   const body = envelope.v1.tx;
@@ -202,7 +198,7 @@ export function inspectXdr(raw: string, signer: string) {
 
 export function cosign(raw: string, key: Keypair) {
   const view = inspectXdr(raw, key.publicKey());
-  const tx = new Transaction(view.raw, Networks.TESTNET);
+  const tx = new Transaction(view.raw, networkPassphrase);
   tx.sign(key);
   const signed = tx.toXDR();
   check(externalHash(signed, key.publicKey(), view.raw) === view.hash);

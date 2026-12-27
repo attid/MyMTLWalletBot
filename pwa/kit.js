@@ -1,7 +1,9 @@
 import peers from "./sep7-origins.js";
 import adapter from "@sveltejs/adapter-static";
-/** @type {{kit:NonNullable<Parameters<typeof import("@sveltejs/kit/vite").sveltekit>[0]>}} */
-export default {
+/** @param {boolean} testnet
+ * @returns {{kit: NonNullable<Parameters<typeof import("@sveltejs/kit/vite").sveltekit>[0]>}}
+ */
+export default (testnet) => ({
   kit: {
     adapter: adapter(),
     csp: {
@@ -12,12 +14,14 @@ export default {
         "img-src": ["self", "data:"],
         "connect-src": [
           "self",
-          "https://horizon-testnet.stellar.org",
-          ...peers,
+          testnet
+            ? "https://horizon-testnet.stellar.org"
+            : "https://horizon.stellar.org",
+          ...(testnet ? peers : []),
         ],
         "object-src": ["none"],
         "base-uri": ["none"],
       },
     },
   },
-};
+});

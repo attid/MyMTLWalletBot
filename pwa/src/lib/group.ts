@@ -1,13 +1,14 @@
+import { isTestnet } from "./stellar-network";
 import { check, key, PaymentError } from "./domain";
 import { seal, openBox, prf, wrapAppKey, unwrapAppKey } from "./vault";
 
-export const groupSlot = "mtl-testnet-app-v1";
+export const groupSlot = isTestnet ? "mtl-testnet-app-v1" : "mtl-public/app-v1";
 type Group = {
   password: string;
   device?: { id: string; box: string };
   members: Record<string, string>;
 };
-const label = "MTL Wallet · Testnet";
+const label = isTestnet ? "MTL Wallet · Testnet" : "MTL Wallet";
 const read = (): Group | null =>
   JSON.parse(localStorage.getItem(groupSlot) ?? "null");
 const wipe = (value: ArrayBuffer) => new Uint8Array(value).fill(0);

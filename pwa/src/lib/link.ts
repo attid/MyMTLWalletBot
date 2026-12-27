@@ -1,3 +1,4 @@
+import { isTestnet } from "./stellar-network";
 import { Keypair, Networks, Transaction } from "@stellar/stellar-sdk/base";
 import { check, review, PaymentError } from "./domain";
 import { get, set } from "idb-keyval";
@@ -13,6 +14,7 @@ export const decode = (s: string) =>
     c.charCodeAt(0),
   );
 export async function available() {
+  if (!isTestnet) return false;
   if (
     location.origin !== "https://localhost:8443" ||
     typeof PublicKeyCredential === "undefined"
@@ -137,6 +139,10 @@ export async function api(
     if (code === "free_xlm")
       throw new PaymentError(
         "Сервер отклонил перевод XLM с бесплатного кошелька.",
+      );
+    if (code === "free_reserve")
+      throw new PaymentError(
+        "Недостаточно свободных XLM для нового ордера или трастлайна.",
       );
     if (code === "free_policy")
       throw new PaymentError(

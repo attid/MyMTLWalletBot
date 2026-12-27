@@ -1,4 +1,4 @@
-name: PWA Testnet
+name: PWA
 on:
   pull_request:
     paths: ['pwa/**', '.github/workflows/pwa.yml', 'justfile']
@@ -21,13 +21,14 @@ jobs:
       - run: npm install -g pnpm@11.23.0 --ignore-scripts
       - run: pnpm install --frozen-lockfile --ignore-scripts
       - run: pnpm exec playwright install --with-deps chromium
-      - run: pnpm exec vitest run && pnpm exec vite build
+      - run: pnpm exec vitest run && pnpm exec vite build --mode testnet
       - run: pnpm exec svelte-check && pnpm exec prettier --check src *.ts kit.js
       - run: pnpm exec playwright test
+      - run: pnpm exec vite build
       - run: find build -type f -print0 | sort -z | xargs -0 sha256sum > SHA256SUMS
       - uses: actions/upload-artifact@v4
         with:
-          name: testnet
+          name: stellar-pwa
           path: |
             pwa/build/
             pwa/SHA256SUMS

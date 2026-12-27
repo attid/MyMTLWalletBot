@@ -1,3 +1,4 @@
+import { isTestnet, storagePrefix } from "./stellar-network";
 import { swap } from "./swap";
 import { inspectXdr, cosign, externalHash } from "./external";
 import { pack } from "./container";
@@ -15,14 +16,20 @@ import { balance, build, history, paymentOutcome } from "./network";
 import { groupSlot, groupInfo, groupSession, configure, detach } from "./group";
 import { paymentUri } from "./sep7";
 import QR from "qrcode";
-const prefix = "mtl-test-v1/";
-const pendingPrefix = "mtl-testnet-pending/";
+const prefix = isTestnet ? "mtl-test-v1/" : "wallet-v1/";
+const pendingPrefix = isTestnet ? "mtl-testnet-pending/" : "pending/";
+const appStorage = {
+  get: (key: string) => localStorage.getItem(storagePrefix + key),
+  set: (key: string, value: string) =>
+    localStorage.setItem(storagePrefix + key, value),
+  remove: (key: string) => localStorage.removeItem(storagePrefix + key),
+};
 function pending(a: string) {
-  const value = localStorage.getItem(pendingPrefix + a);
+  const value = appStorage.get(pendingPrefix + a);
   return value && /^[0-9a-f]{64}$/.test(value) ? value : "";
 }
 function forgetPayment(a: string, hash: string) {
-  if (pending(a) === hash) localStorage.removeItem(pendingPrefix + a);
+  if (pending(a) === hash) appStorage.remove(pendingPrefix + a);
 }
 export function wallet() {
   let active: ReturnType<typeof key> | undefined;
@@ -38,21 +45,21 @@ export function wallet() {
     return active!;
   }
   async function add(a: string, box: string) {
-    check(!localStorage.getItem(prefix + a));
-    localStorage.setItem(prefix + a, box);
+    check(!appStorage.get(prefix + a));
+    appStorage.set(prefix + a, box);
     return a;
   }
 
   const durations = [30, 120, 300, 900];
   async function authorize(a: string, password: string) {
     current(a);
-    const box = localStorage.getItem(prefix + a)!;
+    const box = appStorage.get(prefix + a)!;
     const k = await openBox(box, password, "local").catch(() => {
       throw new PaymentError(
         "Неверный локальный пароль или повреждено хранилище.",
       );
     });
-    check(k.publicKey() === a && box === localStorage.getItem(prefix + a));
+    check(k.publicKey() === a && box === appStorage.get(prefix + a));
     current(a);
     return box;
   }
@@ -90,8 +97,8 @@ export function wallet() {
       active = await group.unlock(a, pass, () =>
         check(
           token === generation &&
-            !!localStorage.getItem(prefix + a) &&
-            localStorage.getItem(prefix + a) !== "watch",
+            !!appStorage.get(prefix + a) &&
+            appStorage.get(prefix + a) !== "watch",
         ),
       );
     },
@@ -100,8 +107,8 @@ export function wallet() {
         !local ||
         !group.valid() ||
         !groupInfo(a).joined ||
-        !localStorage.getItem(prefix + a) ||
-        localStorage.getItem(prefix + a) === "watch"
+        !appStorage.get(prefix + a) ||
+        appStorage.get(prefix + a) === "watch"
       ) {
         lock();
         return false;
@@ -120,15 +127,15 @@ export function wallet() {
     },
     durations,
     timeout(a: string) {
-      const t = Number(localStorage.getItem("timeout/" + a));
+      const t = Number(appStorage.get("timeout/" + a));
       return durations.includes(t) ? t : 120;
     },
     setTimeoutSeconds(a: string, t: number) {
       current(a);
       check(durations.includes(t));
-      localStorage.setItem("timeout/" + a, String(t));
+      appStorage.set("timeout/" + a, String(t));
     },
-    verified: (a: string) => localStorage.getItem("verified/" + a),
+    verified: (a: string) => appStorage.get("verified/" + a),
     async verify(a: string, file: File, pass: string) {
       current(a);
       if (!file || file.size >= 1024)
@@ -139,7 +146,7 @@ export function wallet() {
       if (k.publicKey() !== a)
         throw new PaymentError("Эта копия принадлежит другому кошельку.");
       current(a);
-      localStorage.setItem("verified/" + a, new Date().toISOString());
+      appStorage.set("verified/" + a, new Date().toISOString());
     },
     async changePassword(a: string, old: string, next: string) {
       const original = await authorize(a, old);
@@ -150,20 +157,19 @@ export function wallet() {
       const replacement = await seal(current(a), next, "local");
       const verified = await openBox(replacement, next, "local");
       check(
-        verified.publicKey() === a &&
-          localStorage.getItem(prefix + a) === original,
+        verified.publicKey() === a && appStorage.get(prefix + a) === original,
       );
       current(a);
-      localStorage.setItem(prefix + a, replacement);
+      appStorage.set(prefix + a, replacement);
       lock();
     },
     disableDevice(a: string) {
       current(a);
-      localStorage.removeItem("device/" + a);
+      appStorage.remove("device/" + a);
     },
     async remove(a: string, password: string, confirmation: string) {
       check(confirmation === "УДАЛИТЬ");
-      if (localStorage.getItem(prefix + address(a)) !== "watch")
+      if (appStorage.get(prefix + address(a)) !== "watch")
         await authorize(a, password);
       lock();
       detach(a);
@@ -177,22 +183,23 @@ export function wallet() {
         "name/",
         prefix,
       ])
-        localStorage.removeItem(field + a);
+        appStorage.remove(field + a);
     },
     affectsAccess(a: string, field: string | null) {
+      if (field === null || field === groupSlot) return true;
+      if (!field.startsWith(storagePrefix)) return false;
+      field = field.slice(storagePrefix.length);
       return (
-        field === null ||
-        field === groupSlot ||
         (field.startsWith("timeout/") && group.valid()) ||
         (field.startsWith(prefix) && group.valid()) ||
         [prefix, "device/", "timeout/"].some((p) => field === p + a)
       );
     },
     name: (a: string) =>
-      localStorage.getItem("name/" + a) || "Кошелёк " + a.slice(-5),
+      appStorage.get("name/" + a) || "Кошелёк " + a.slice(-5),
     rename: (a: string, name: string) =>
-      localStorage.setItem("name/" + address(a), name.trim().slice(0, 32)),
-    enrolled: (a: string) => !!localStorage.getItem("device/" + a),
+      appStorage.set("name/" + address(a), name.trim().slice(0, 32)),
+    enrolled: (a: string) => !!appStorage.get("device/" + a),
     async supportsDevice() {
       if (typeof PublicKeyCredential === "undefined") return false;
       const capabilities = await PublicKeyCredential.getClientCapabilities?.();
@@ -211,7 +218,7 @@ export function wallet() {
       if (pending(a))
         throw new PaymentError("Сначала проверьте предыдущий платёж.");
       try {
-        localStorage.setItem(slot, hash);
+        appStorage.set(slot, hash);
       } catch {
         throw new PaymentError(
           "Не удалось сохранить хеш. Платёж не отправлен.",
@@ -227,9 +234,11 @@ export function wallet() {
     swap,
     PaymentError,
     assets: (a: string): Awaited<ReturnType<typeof balance>>["assets"] =>
-      JSON.parse(localStorage.getItem("assets/" + a) || "[]"),
+      JSON.parse(appStorage.get("assets/" + a) || "[]"),
     list: () =>
       Object.keys(localStorage)
+        .filter((k) => k.startsWith(storagePrefix))
+        .map((k) => k.slice(storagePrefix.length))
         .filter((k) => k.startsWith(prefix))
         .map((k) => address(k.slice(prefix.length))),
     async invoice(a: string, asset: string, amount: string, memo: string) {
@@ -238,7 +247,7 @@ export function wallet() {
     },
     qr: (a: string) => QR.toDataURL(address(a)),
     watch: (a: string) => add(address(a), "watch"),
-    readonly: (a: string) => localStorage.getItem(prefix + a) === "watch",
+    readonly: (a: string) => appStorage.get(prefix + a) === "watch",
     async attach(
       a: string,
       input: string | File,
@@ -247,7 +256,7 @@ export function wallet() {
     ) {
       const token = generation;
       const slot = prefix + address(a);
-      const previous = localStorage.getItem(slot);
+      const previous = appStorage.get(slot);
       if (previous !== null && previous !== "watch")
         throw new PaymentError("Ключ уже есть на устройстве.");
       let k: ReturnType<typeof key>;
@@ -280,9 +289,9 @@ export function wallet() {
       check(
         verified.publicKey() === a &&
           generation === token &&
-          localStorage.getItem(slot) === previous,
+          appStorage.get(slot) === previous,
       );
-      localStorage.setItem(slot, box);
+      appStorage.set(slot, box);
     },
     async create(secret: string, password: string, file?: File, recovery = "") {
       if (file) check(file.size < 1024 && password !== recovery);
@@ -290,7 +299,7 @@ export function wallet() {
         ? await openBox(await file.text(), recovery, "backup")
         : key(secret);
       const a = await add(k.publicKey(), await seal(k, password, "local"));
-      if (file) localStorage.setItem("verified/" + a, new Date().toISOString());
+      if (file) appStorage.set("verified/" + a, new Date().toISOString());
       return a;
     },
     async unlock(a: string, password?: string) {
@@ -298,11 +307,11 @@ export function wallet() {
       const token = generation;
       const device =
         password === undefined
-          ? JSON.parse(localStorage.getItem("device/" + a) || "null")
+          ? JSON.parse(appStorage.get("device/" + a) || "null")
           : null;
       const k = device
         ? await openBox(device.box, (await prf(a, device.id)).secret, "prf")
-        : await openBox(localStorage.getItem(prefix + a)!, password!, "local");
+        : await openBox(appStorage.get(prefix + a)!, password!, "local");
       check(token === generation && k.publicKey() === a);
       active = k;
     },
@@ -310,7 +319,7 @@ export function wallet() {
       const { secret, id } = await prf(a);
       const box = await seal(current(a), secret, "prf");
       current(a);
-      localStorage.setItem("device/" + a, JSON.stringify({ id, box }));
+      appStorage.set("device/" + a, JSON.stringify({ id, box }));
     },
     async container(
       a: string,
@@ -331,7 +340,7 @@ export function wallet() {
           "Пароль копии должен содержать от 12 до 256 символов.",
         );
       const same = await openBox(
-        localStorage.getItem(prefix + a)!,
+        appStorage.get(prefix + a)!,
         recovery,
         "local",
       ).then(
@@ -344,15 +353,15 @@ export function wallet() {
       current(a);
       const link = document.createElement("a");
       link.href = URL.createObjectURL(new Blob([box]));
-      link.download = "mtl-testnet.json";
+      link.download = "mtl-wallet.json";
       link.click();
       setTimeout(() => URL.revokeObjectURL(link.href), 5000);
     },
-    cached: (a: string) => localStorage.getItem("balance/" + a) || "Нет данных",
+    cached: (a: string) => appStorage.get("balance/" + a) || "Нет данных",
     async refresh(a: string) {
       const b = await balance(a);
-      localStorage.setItem("assets/" + a, JSON.stringify(b.assets));
-      localStorage.setItem("balance/" + a, b.value + " XLM · " + b.date);
+      appStorage.set("assets/" + a, JSON.stringify(b.assets));
+      appStorage.set("balance/" + a, b.value + " XLM · " + b.date);
       return b.seq;
     },
     approve: (a: string, raw: string) => sign(raw, current(a)),

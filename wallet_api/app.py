@@ -113,7 +113,7 @@ def create_app(network: str) -> FastAPI:
                             detail = result.json().get("detail")
                         except (AttributeError, ValueError):
                             detail = None
-                        if detail in ("free_xlm", "free_policy"):
+                        if detail in ("free_xlm", "free_policy", "free_reserve"):
                             code = detail
                     return JSONResponse({"code": code}, status_code=result.status_code)
                 response = JSONResponse(result.json())

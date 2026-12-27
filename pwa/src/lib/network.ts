@@ -1,13 +1,16 @@
+import { horizon } from "./stellar-network";
+import { horizonAsset } from "./assets";
 import {
   address,
   check,
   describe,
   movements,
   prepare,
+  units,
   PaymentError,
   type Snapshot,
 } from "./domain";
-const horizon = "https://horizon-testnet.stellar.org";
+
 export type Outcome = "confirmed" | "rejected" | "unknown";
 export async function paymentOutcome(
   hash: string,
@@ -43,7 +46,7 @@ export async function paymentOutcome(
 }
 export async function request(
   path: string,
-  missing = "Аккаунт не найден в Testnet. Проверьте адрес и активацию.",
+  missing = "Аккаунт не найден в выбранной сети. Проверьте адрес и активацию.",
 ) {
   const r = await fetch(horizon + path, {
     credentials: "omit",
@@ -54,8 +57,33 @@ export async function request(
   if (!r.ok) throw Error(String(r.status));
   return r.json();
 }
+async function issued(a: string) {
+  try {
+    const response = await request("/assets?asset_issuer=" + a + "&limit=200");
+    return response._embedded.records.flatMap(
+      (row: Record<string, unknown>) => {
+        if (row.asset_issuer !== a) return [];
+        const asset = horizonAsset(row);
+        return [
+          {
+            id: asset.toString(),
+            code: asset.code,
+            issuer: a,
+            value: "Собственный выпуск",
+            transfer: true,
+          },
+        ];
+      },
+    ) as ReturnType<typeof describe>[];
+  } catch {
+    return [];
+  }
+}
 export async function balance(a: string) {
-  const data = await request("/accounts/" + address(a));
+  const [data, own] = await Promise.all([
+    request("/accounts/" + address(a)),
+    issued(a),
+  ]);
   const value = data.balances.find(
     (b: { asset_type: string }) => b.asset_type === "native",
   )?.balance;
@@ -68,7 +96,7 @@ export async function balance(a: string) {
   return {
     value,
     snapshot: data as Snapshot,
-    assets: (data.balances as Snapshot["balances"]).map(describe),
+    assets: [...(data.balances as Snapshot["balances"]).map(describe), ...own],
     seq: String(data.sequence),
     date: new Date().toISOString(),
   };
@@ -138,4 +166,26 @@ export async function history(a: string) {
     count: number;
     source: string;
   }[];
+}
+
+export async function checkNewEntry(
+  snapshot: Snapshot,
+  message = "Недостаточно свободных XLM для нового ордера или трастлайна.",
+) {
+  const ledger = await request("/ledgers?order=desc&limit=1");
+  const reserve = BigInt(ledger._embedded.records[0].base_reserve_in_stroops);
+  const native = snapshot.balances.find((line) => line.asset_type === "native");
+  const entries = BigInt(
+    3 +
+      snapshot.subentry_count +
+      snapshot.num_sponsoring -
+      snapshot.num_sponsored,
+  );
+  if (
+    !native ||
+    reserve <= 0n ||
+    units(native.balance) - units(native.selling_liabilities) <
+      entries * reserve + 100n
+  )
+    throw new PaymentError(message);
 }

@@ -4,7 +4,7 @@
 :8081 {
     @account {
         method GET
-        path_regexp ^/accounts/G[A-Z2-7]{55}$
+        path_regexp ^/(accounts/G[A-Z2-7]{55}|ledgers)$
     }
     handle @account {
         reverse_proxy https://horizon-testnet.stellar.org {

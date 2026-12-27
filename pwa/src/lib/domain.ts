@@ -1,8 +1,8 @@
+import { networkPassphrase } from "./stellar-network";
 import {
   Account,
   Asset,
   Keypair,
-  Networks,
   Memo,
   Operation,
   StrKey,
@@ -10,7 +10,7 @@ import {
   TransactionBuilder,
 } from "@stellar/stellar-sdk/base";
 export function check(ok: unknown): asserts ok {
-  if (!ok) throw Error("Invalid Testnet input");
+  if (!ok) throw Error("Invalid Stellar input");
 }
 export function address(a: string) {
   check(StrKey.isValidEd25519PublicKey(a));
@@ -39,7 +39,7 @@ export function payment(
   );
   const builder = new TransactionBuilder(new Account(address(source), seq), {
     fee: "100",
-    networkPassphrase: Networks.TESTNET,
+    networkPassphrase: networkPassphrase,
     timebounds: { minTime: 0, maxTime: end },
   }).addOperation(
     Operation.payment({
@@ -54,7 +54,7 @@ export function payment(
 export function review(raw: string, source: string) {
   check(raw.length <= 2048);
 
-  const tx = new Transaction(raw, Networks.TESTNET),
+  const tx = new Transaction(raw, networkPassphrase),
     op = tx.operations[0],
     end = Number(tx.timeBounds?.maxTime);
   check(tx.memo.type === "none" || tx.memo.type === "text");
@@ -94,7 +94,7 @@ export function review(raw: string, source: string) {
 }
 export function sign(raw: string, k: Keypair) {
   review(raw, k.publicKey());
-  const tx = new Transaction(raw, Networks.TESTNET);
+  const tx = new Transaction(raw, networkPassphrase);
   tx.sign(k);
   check(k.verify(tx.hash(), tx.signatures[0].signature));
   return tx.toXDR();
@@ -220,7 +220,7 @@ export function prepare(
 export function movements(raw: string | undefined, owner: string) {
   if (!raw || raw.length > 200000) return [];
   try {
-    const tx = new Transaction(raw, Networks.TESTNET);
+    const tx = new Transaction(raw, networkPassphrase);
     return tx.operations.flatMap((op) => {
       if (op.type !== "payment" && op.type !== "createAccount") return [];
       const from = op.source ?? tx.source;
@@ -243,7 +243,7 @@ export function movements(raw: string | undefined, owner: string) {
 }
 
 export function signedHash(raw: string, source: string) {
-  const tx = new Transaction(raw, Networks.TESTNET);
+  const tx = new Transaction(raw, networkPassphrase);
   const hash = tx.hash();
   check(
     tx.source === source &&

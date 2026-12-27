@@ -1,15 +1,17 @@
 <script lang="ts">
   import { onMount } from "svelte";
   import { orders, prepareOrder, type Order, type OrderDraft } from "./orders";
-  import { balance } from "./network";
+  import { balance, checkNewEntry } from "./network";
   import { PaymentError } from "./domain";
   let {
     account,
     editable,
+    tokenOnly,
     review,
   }: {
     account: string;
     editable: boolean;
+    tokenOnly: boolean;
     review: (draft: OrderDraft) => void;
   } = $props();
   let items = $state<Order[]>([]),
@@ -54,12 +56,15 @@
   }
   function start(order?: Order) {
     return run(async () => {
-      options = (await balance(account)).assets.filter((item) => item.transfer);
+      const funds = await balance(account);
+      if (!order) await checkNewEntry(funds.snapshot);
+      options = funds.assets.filter((item) => item.transfer);
       if (!order && options.length < 2)
         throw new PaymentError("Для ордера нужны два доступных актива.");
       previous = order;
-      sell = order?.sell ?? options[0].id;
-      buy = order?.buy ?? options[1].id;
+      sell =
+        order?.sell ?? options.find((x) => !tokenOnly || x.id !== "native")!.id;
+      buy = order?.buy ?? options.find((x) => x.id !== sell)!.id;
       amount = order?.amount ?? "";
       price = order?.price ?? "";
       mode = "form";
@@ -88,7 +93,8 @@
       {#if editable}<button onclick={() => start()}>
           Создать ордер
         </button>{:else}<small>
-          Только просмотр. Управление доступно с открытым локальным ключом.
+          Только просмотр. Для управления нужен локальный ключ или разрешение на
+          обмен.
         </small>{/if}
       <button class="light" onclick={() => load(false)}>Обновить ордера</button>
     </div>
@@ -132,7 +138,9 @@
             amount = "";
           }}
         >
-          {#each options as o}<option value={o.id}>
+          {#each options.filter((x) => !tokenOnly || x.id !== "native") as o}<option
+              value={o.id}
+            >
               {o.code} · {o.value}
             </option>{/each}
         </select>

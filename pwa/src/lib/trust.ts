@@ -1,7 +1,7 @@
+import { networkPassphrase } from "./stellar-network";
 import {
   Account,
   Asset,
-  Networks,
   Operation,
   TransactionBuilder,
 } from "@stellar/stellar-sdk/base";
@@ -72,7 +72,7 @@ export function buildTrust(
   }
   const raw = new TransactionBuilder(new Account(account, snapshot.sequence), {
     fee: "100",
-    networkPassphrase: Networks.TESTNET,
+    networkPassphrase: networkPassphrase,
   })
     .addOperation(
       Operation.changeTrust({

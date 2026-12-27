@@ -98,7 +98,7 @@ pwa-test:
     cd pwa && pnpm exec vitest run
 
 pwa-build-testnet:
-    cd pwa && pnpm exec vite build
+    cd pwa && pnpm exec vite build --mode testnet
 
 pwa-e2e: pwa-build-testnet
     cd pwa && pnpm exec playwright test

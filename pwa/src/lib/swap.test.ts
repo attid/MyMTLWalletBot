@@ -130,3 +130,18 @@ test("native selling accounts for reserve and destination liabilities", () => {
     ]),
   ).toThrow(/места/);
 });
+test("issuer swaps its own asset without a trustline", () => {
+  const quote = quoteSwap(
+    a,
+    { ...input, sell: "DEMO:" + a },
+    { ...snapshot, balances: [native] },
+    5000000n,
+    [{ ...route, source_asset_issuer: a }],
+  );
+  expect(
+    new Transaction(quote.raw, Networks.TESTNET).operations[0],
+  ).toMatchObject({
+    type: "pathPaymentStrictSend",
+    sendAsset: { code: "DEMO", issuer: a },
+  });
+});

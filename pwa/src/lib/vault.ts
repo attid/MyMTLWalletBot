@@ -1,3 +1,6 @@
+import { isTestnet } from "./stellar-network";
+const boxVersion = isTestnet ? "testnet-v1" : "stellar-v1";
+const rpName = isTestnet ? "MTL Testnet" : "MTL Wallet";
 import { argon2id } from "hash-wasm";
 import { check, key } from "./domain";
 const random = (n: number) => crypto.getRandomValues(new Uint8Array(n));
@@ -41,7 +44,7 @@ async function encrypt(
 ) {
   const salt = random(16),
     iv = random(12);
-  const header = ["testnet-v1", purpose, a, encode(salt), encode(iv)];
+  const header = [boxVersion, purpose, a, encode(salt), encode(iv)];
   const data = await crypto.subtle.encrypt(
     { name: "AES-GCM", iv, additionalData: bytes(JSON.stringify(header)) },
     await derive(password, salt),
@@ -67,7 +70,7 @@ async function decrypt(
   check(box.length < 1024);
   const [v, p, a, s, i, c] = JSON.parse(box);
   check(
-    v === "testnet-v1" &&
+    v === boxVersion &&
       p === purpose &&
       JSON.stringify([v, p, a, s, i, c]) === box &&
       decode(s).length === 16 &&
@@ -109,12 +112,12 @@ export async function unwrapAppKey(
   return clear;
 }
 export async function prf(a: string, id?: string) {
-  const extensions = { prf: { eval: { first: bytes("MTL Testnet " + a) } } };
+  const extensions = { prf: { eval: { first: bytes(rpName + " " + a) } } };
   if (!id) {
     const credential = (await navigator.credentials.create({
       publicKey: {
         challenge: random(32),
-        rp: { name: "MTL Testnet" },
+        rp: { name: rpName },
         user: { id: random(32), name: a, displayName: a },
         pubKeyCredParams: [{ type: "public-key", alg: -7 }],
         authenticatorSelection: { userVerification: "required" },

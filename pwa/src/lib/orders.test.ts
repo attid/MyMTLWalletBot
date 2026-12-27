@@ -104,3 +104,11 @@ test("reject foreign, partially filled or removed orders before signing", async 
   await expect(currentOrder(a, previous)).rejects.toThrow(/изменился/);
   await expect(currentOrder(a, previous)).rejects.toThrow(/исполнен/);
 });
+test("issuer sells its own asset without a balance line", () => {
+  const draft = buildOrder(a, { ...input, sell: "OWN:" + a }, snap, 5000000n);
+  const tx = new Transaction(draft.raw, Networks.TESTNET);
+  expect(tx.operations[0]).toMatchObject({
+    type: "manageSellOffer",
+    selling: { code: "OWN", issuer: a },
+  });
+});

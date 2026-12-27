@@ -15,6 +15,7 @@ from free_wallet_rules import FREE_WALLET_LIMIT
 from pydantic import BaseModel, ConfigDict, Field
 from stellar_sdk import (
     Account,
+    Asset,
     Keypair,
     Network,
     TextMemo,
@@ -22,6 +23,8 @@ from stellar_sdk import (
 )
 from stellar_sdk.exceptions import SdkError
 from stellar_sdk.operation import (
+    ChangeTrust,
+    ManageSellOffer,
     PathPaymentStrictReceive,
     PathPaymentStrictSend,
     Payment,
@@ -53,7 +56,13 @@ class Confirm(Ticket):
 
 def canonical(raw, sources):
     try:
-        envelope = check_xdr(raw, NETWORK, for_free_account=True, sign_as_source=True)
+        envelope = check_xdr(
+            raw,
+            NETWORK,
+            for_free_account=True,
+            sign_as_source=True,
+            allow_manage_sell_offer=True,
+        )
         tx = envelope.transaction
         source = tx.source.account_id
         (op,) = tx.operations
@@ -71,11 +80,7 @@ def canonical(raw, sources):
                 raise ValueError
             builder.append_payment_op(op.destination.account_id, op.asset, op.amount)
         elif isinstance(op, (PathPaymentStrictSend, PathPaymentStrictReceive)):
-            if (
-                op.destination.account_id != source
-                or op.send_asset == op.dest_asset
-                or source in (op.send_asset.issuer, op.dest_asset.issuer)
-            ):
+            if op.destination.account_id != source or op.send_asset == op.dest_asset:
                 raise ValueError
             if isinstance(op, PathPaymentStrictSend):
                 if min(Decimal(op.send_amount), Decimal(op.dest_min)) <= 0:
@@ -99,6 +104,14 @@ def canonical(raw, sources):
                     op.dest_amount,
                     op.path,
                 )
+        elif isinstance(op, ManageSellOffer):
+            builder.append_manage_sell_offer_op(
+                op.selling, op.buying, op.amount, op.price, op.offer_id
+            )
+        elif isinstance(op, ChangeTrust):
+            if not isinstance(op.asset, Asset) or op.asset.issuer == source:
+                raise ValueError
+            builder.append_change_trust_op(op.asset, op.limit)
         else:
             raise TypeError
         if isinstance(tx.memo, TextMemo):
@@ -142,6 +155,44 @@ def check_ledger(envelope, source):
             or int(account["sequence"]) + 1 != tx.sequence
         ):
             raise HTTPException(409)
+        if isinstance(op, (ManageSellOffer, ChangeTrust)):
+            creates_entry = (
+                op.offer_id == 0
+                if isinstance(op, ManageSellOffer)
+                else Decimal(op.limit) > 0
+                and not any(
+                    line.get("asset_code") == op.asset.code
+                    and line.get("asset_issuer") == op.asset.issuer
+                    for line in account["balances"]
+                )
+            )
+            if creates_entry:
+                ledger = httpx.get(
+                    "http://horizon:8081/ledgers?order=desc&limit=1",
+                    timeout=7,
+                    trust_env=False,
+                )
+                ledger.raise_for_status()
+                reserve = int(
+                    ledger.json()["_embedded"]["records"][0]["base_reserve_in_stroops"]
+                )
+                native = next(
+                    line
+                    for line in account["balances"]
+                    if line["asset_type"] == "native"
+                )
+                available = (
+                    Decimal(native["balance"]) - Decimal(native["selling_liabilities"])
+                ) * 10_000_000
+                entries = (
+                    3
+                    + account["subentry_count"]
+                    + account["num_sponsoring"]
+                    - account["num_sponsored"]
+                )
+                if reserve <= 0 or available < entries * reserve + tx.fee:
+                    raise HTTPException(422, detail="free_reserve")
+            return
         if isinstance(op, Payment):
             asset, amount = op.asset, op.amount
         else:
@@ -151,6 +202,8 @@ def check_ledger(envelope, source):
                 if isinstance(op, PathPaymentStrictReceive)
                 else op.send_amount
             )
+        if not isinstance(op, Payment) and asset.issuer == source:
+            return
         for line in account["balances"]:
             if (
                 line.get("asset_code") == asset.code

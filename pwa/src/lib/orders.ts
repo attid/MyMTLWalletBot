@@ -1,6 +1,6 @@
+import { networkPassphrase } from "./stellar-network";
 import {
   Account,
-  Networks,
   Operation,
   TransactionBuilder,
 } from "@stellar/stellar-sdk/base";
@@ -179,7 +179,9 @@ export function buildOrder(
       to = line(buy),
       native = line("native");
     requireFunds(
-      native && from && to && describe(from).transfer && describe(to).transfer,
+      native &&
+        (selling.issuer === account || (from && describe(from).transfer)) &&
+        (buying.issuer === account || (to && describe(to).transfer)),
       "Проверьте доступность обоих активов и линии доверия.",
     );
     const locked = previous ? units(previous.amount) : 0n;
@@ -199,17 +201,18 @@ export function buildOrder(
       "Недостаточно XLM для резерва, комиссии и открытых ордеров.",
     );
     requireFunds(
-      units(from.balance) - units(from.selling_liabilities) + locked >=
-        quantity,
+      selling.issuer === account ||
+        units(from!.balance) - units(from!.selling_liabilities) + locked >=
+          quantity,
       "Недостаточно свободных средств для продажи.",
     );
-    if (!buying.isNative()) {
+    if (!buying.isNative() && buying.issuer !== account) {
       const prior = previous ? ratio(previous.price) : { n: 0, d: 1 };
       const released = (locked * BigInt(prior.n)) / BigInt(prior.d);
       requireFunds(
-        units(to.limit!) -
-          units(to.balance) -
-          units(to.buying_liabilities) +
+        units(to!.limit!) -
+          units(to!.balance) -
+          units(to!.buying_liabilities) +
           released >=
           expected,
         "Недостаточно места на линии получаемого актива.",
@@ -218,7 +221,7 @@ export function buildOrder(
   }
   const raw = new TransactionBuilder(new Account(account, snapshot.sequence), {
     fee: "100",
-    networkPassphrase: Networks.TESTNET,
+    networkPassphrase: networkPassphrase,
   })
     .addOperation(
       Operation.manageSellOffer({

@@ -1,7 +1,7 @@
+import { networkPassphrase } from "./stellar-network";
 import { parseAsset, horizonAsset } from "./assets";
 import {
   Account,
-  Networks,
   Operation,
   TransactionBuilder,
 } from "@stellar/stellar-sdk/base";
@@ -99,7 +99,9 @@ export function quoteSwap(
     to = line(buy),
     native = line("native");
   requireFunds(
-    from && to && native && describe(from).transfer && describe(to).transfer,
+    native &&
+      (sendAsset.issuer === account || (from && describe(from).transfer)) &&
+      (destAsset.issuer === account || (to && describe(to).transfer)),
     "Обновите баланс. Для обмена нужны разрешённые линии обоих активов.",
   );
   const reserved =
@@ -117,12 +119,12 @@ export function quoteSwap(
     "Недостаточно XLM с учётом резерва, комиссии и открытых ордеров.",
   );
   requireFunds(
-    available(from) >= max,
+    sendAsset.issuer === account || available(from!) >= max,
     "Недостаточно доступных средств с учётом проскальзывания и открытых ордеров.",
   );
-  if (!destAsset.isNative())
+  if (!destAsset.isNative() && destAsset.issuer !== account)
     requireFunds(
-      units(to.limit!) - units(to.balance) - units(to.buying_liabilities) >=
+      units(to!.limit!) - units(to!.balance) - units(to!.buying_liabilities) >=
         best.get,
       "Недостаточно места на линии получаемого актива.",
     );
@@ -144,7 +146,7 @@ export function quoteSwap(
         destMin: format(min),
       });
   const raw = new TransactionBuilder(new Account(account, snapshot.sequence), {
-    networkPassphrase: Networks.TESTNET,
+    networkPassphrase: networkPassphrase,
     fee: "100",
   })
     .addOperation(op)

@@ -1,5 +1,6 @@
 """Shared XDR checks. No bot configuration, network access or signing keys."""
 
+from decimal import Decimal
 from typing import Optional
 
 from stellar_sdk import MuxedAccount, StrKey, TransactionEnvelope
@@ -239,6 +240,7 @@ def check_xdr(
     for_free_account: bool,
     free_wallet_public_key: Optional[str] = None,
     sign_as_source: bool = False,
+    allow_manage_sell_offer: bool = False,
 ) -> TransactionEnvelope:
     if _is_fee_bump_xdr(xdr):
         if for_free_account:
@@ -252,6 +254,18 @@ def check_xdr(
         if sign_as_source:
             free_wallet_public_key = envelope.transaction.source.account_id
         for operation in envelope.transaction.operations:
+            if (
+                allow_manage_sell_offer
+                and type(operation).__name__ == "ManageSellOffer"
+            ):
+                if (
+                    Decimal(operation.amount) != 0
+                    and is_native_asset(operation.selling) is not False
+                ):
+                    raise FreeWalletPolicyError(
+                        "ManageSellOffer", "selling native XLM is not allowed"
+                    )
+                continue
             _validate_free_wallet_operation(
                 operation, envelope.transaction, free_wallet_public_key
             )

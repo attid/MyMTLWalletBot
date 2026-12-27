@@ -1,4 +1,33 @@
 <script lang="ts">
+  import { isTestnet, networkLabel } from "../lib/stellar-network";
+  import {
+    mtlapAccount,
+    records as mtlapRecords,
+    prepareMtlap,
+    type MtlapAction,
+  } from "../lib/mtlap";
+  let mtlapEntries = $state<ReturnType<typeof mtlapRecords>>([]);
+  let mtlapAddress = $state(""),
+    mtlapAction = $state<MtlapAction>("recommend"),
+    reviewingMtlap = $state<string>();
+  async function openMtlap() {
+    const version = selectionVersion;
+    const data = await mtlapAccount(a);
+    if (version !== selectionVersion) return;
+    mtlapEntries = mtlapRecords(data.data ?? {});
+    mtlapAddress = "";
+    navigate("MTLAP");
+  }
+  async function reviewMtlap(value: string | null) {
+    const version = selectionVersion;
+    const raw = await prepareMtlap(a, mtlapAction, value);
+    if (version !== selectionVersion || !ready || remote || screen !== "MTLAP")
+      return;
+    const view = w.inspectXdr(raw, a);
+    navigate("Подписать");
+    reviewingMtlap = value ?? "Отозвать делегирование";
+    envelope = view;
+  }
   import { prepareTrust } from "../lib/trust";
   let trustDraft = $state<Awaited<ReturnType<typeof prepareTrust>>>();
   let trustCode = $state(""),
@@ -6,7 +35,7 @@
   async function openTrust() {
     const version = selectionVersion;
     await refresh();
-    if (version !== selectionVersion || !ready || remote) return;
+    if (version !== selectionVersion || !canManageAssets) return;
     trustCode = trustIssuer = "";
     navigate("Управление активами");
   }
@@ -15,8 +44,7 @@
     const draft = await prepareTrust(a, code, issuer, close);
     if (
       version !== selectionVersion ||
-      !ready ||
-      remote ||
+      !canManageAssets ||
       screen !== "Управление активами"
     )
       return;
@@ -35,6 +63,7 @@
   let cloud = $state(false);
   onMount(() => {
     cloud =
+      isTestnet &&
       location.origin === "https://localhost:8443" &&
       typeof PublicKeyCredential !== "undefined";
   });
@@ -166,6 +195,7 @@
   let canSwap = $derived(
     ready || !!(canPay && remote?.capabilities.includes("swap")),
   );
+  const canManageAssets = $derived((ready && !remote) || !!(remote && canSwap));
   let swapQuote = $state<SwapQuote>();
   let sell = $state(""),
     buy = $state(""),
@@ -263,7 +293,7 @@
     requestMemo = $state("");
   let invoice = $state<Awaited<ReturnType<typeof w.invoice>>>();
   const receiveTokens = $derived(
-    assets.filter((item) => item.transfer && item.issuer),
+    assets.filter((item) => item.transfer && item.issuer && item.issuer !== a),
   );
   async function createInvoice() {
     const version = selectionVersion;
@@ -411,6 +441,7 @@
     status = "";
     dismiss = false;
     try {
+      const mtlap = send && reviewingMtlap;
       const trust = send && trustDraft;
       const order = send ? orderDraft : undefined;
       if (send && order?.previous) {
@@ -447,7 +478,20 @@
         return;
       }
       w.forgetPayment(source, request.hash);
-      if (trust && outcome === "confirmed" && ready) {
+      if (mtlap && outcome === "confirmed" && ready && !remote) {
+        try {
+          await openMtlap();
+        } catch {
+          if (a === source && selectionVersion === version)
+            status =
+              "Подтверждено · " +
+              request.hash +
+              " · Обновите записи MTLAP вручную.";
+          return;
+        }
+        if (a !== source || selectionVersion !== version) return;
+      }
+      if (trust && outcome === "confirmed" && canManageAssets) {
         navigate("Управление активами");
         trustCode = trustIssuer = "";
         try {
@@ -460,7 +504,8 @@
         }
         if (a !== source || selectionVersion !== version) return;
       }
-      if (order && outcome === "confirmed" && ready) navigate("Ордера");
+      if (order && outcome === "confirmed" && canManageAssets)
+        navigate("Ордера");
       status =
         (outcome === "confirmed" ? "Подтверждено · " : "Платёж отклонён · ") +
         request.hash;
@@ -478,6 +523,7 @@
   function resetDraft() {
     clearRequest();
     orderDraft = undefined;
+    reviewingMtlap = undefined;
     trustDraft = undefined;
     swapQuote = undefined;
     draft = envelope = undefined;
@@ -528,6 +574,10 @@
   }
 </script>
 
+<svelte:head>
+  <title>{isTestnet ? "MTL · Testnet" : "MTL Wallet"}</title>
+</svelte:head>
+
 {#snippet signedActions()}
   <textarea aria-label="Подписанный XDR" readonly value={signed}></textarea>
   <button onclick={() => run(() => navigator.clipboard.writeText(signed))}>
@@ -556,7 +606,7 @@
       disabled={!!pendingHash || !!inFlight}
       onclick={() => sendOrCheck(true)}
     >
-      Отправить в Testnet
+      {isTestnet ? "Отправить в Testnet" : "Отправить в Stellar"}
     </button>
   {/if}
 {/snippet}
@@ -579,7 +629,7 @@
         onclick={() => document.querySelector("footer")?.scrollIntoView()}
       >
         Обновление ↓
-      </button>{/if}<strong>TESTNET</strong>
+      </button>{/if}{#if isTestnet}<strong>TESTNET</strong>{/if}
   </header>
   <fieldset disabled={busy || updating}>
     {#if a}
@@ -597,6 +647,7 @@
                     "Обмен",
                     "Ордера",
                     "Управление активами",
+                    "MTLAP",
                   ].includes(screen)),
             }}
             onclick={() => navigate(item)}
@@ -628,12 +679,12 @@
         Нет сети · доступны сохранённые данные и локальная подпись
       </aside>{/if}
     <div role="status">{busy ? "Подождите…" : status}</div>
-    <Link
-      bind:registered
-      bind:linking
-      show={(!restoring && screen === "Добавить") || screen === "Настройки"}
-      {change}
-    />
+    {#if isTestnet}<Link
+        bind:registered
+        bind:linking
+        show={(!restoring && screen === "Добавить") || screen === "Настройки"}
+        {change}
+      />{/if}
     {#if cloud && screen === "Добавить" && !attaching}<Cloud
         bind:restoring
         {w}
@@ -648,7 +699,8 @@
             <b>{name}</b><code>{a}</code>
             <p>
               Введите секрет именно этого адреса или восстановите его из копии
-              MTL. Ключ останется в этом браузере. Используйте только Testnet.
+              MTL. Ключ останется в этом браузере. {#if isTestnet}Используйте
+                только тестовый ключ.{/if}
             </p>
           {:else}
             <small>MTL · STELLAR</small>
@@ -659,10 +711,12 @@
                   ? "Локальный кошелёк"
                   : "Ваш первый кошелёк"}
             </h1>
-            <p>
-              Только для тестовой сети. Используйте тестовые ключи без реальных
-              средств.
-            </p>
+            {#if isTestnet}
+              <p>
+                Только для тестовой сети. Используйте тестовые ключи без
+                реальных средств.
+              </p>
+            {/if}
           {/if}
           <nav class="modes">
             {#each attaching ? modes.slice(1, 3) : modes as m}<button
@@ -687,7 +741,7 @@
             <p>Можно смотреть баланс без права подписи.</p>
           {:else}
             {#if mode === "Импорт"}<label>
-                Тестовый секрет<input
+                {isTestnet ? "Тестовый секрет" : "Секретный ключ"}<input
                   placeholder="S…"
                   type="password"
                   bind:value={secret}
@@ -862,7 +916,9 @@
                   if (canPay) {
                     resetDraft();
                     asset =
-                      assets.find((x) => x.transfer && x.issuer)?.id ?? "";
+                      assets.find(
+                        (x) => x.transfer && x.issuer && x.issuer !== a,
+                      )?.id ?? "";
                   }
                   navigate("Перевод");
                 }}
@@ -876,7 +932,8 @@
                 Подписать
               </button>{/if}
             <button onclick={() => navigate("Ордера")}>Ордера</button>
-            {#if ready && !remote}<button onclick={() => run(openTrust)}>
+            <button onclick={() => run(openMtlap)}>MTLAP</button>
+            {#if canManageAssets}<button onclick={() => run(openTrust)}>
                 Управление активами
               </button>{/if}
           </div>
@@ -1035,7 +1092,7 @@
             >
               Скопировать ссылку SEP-7
             </button>
-            <a href={invoice.image} download="stellar-testnet-payment.png">
+            <a href={invoice.image} download="stellar-payment.png">
               Скачать QR
             </a>
             <button
@@ -1174,7 +1231,59 @@
               }}
             />{/if}
         </section>
-      {:else if screen === "Управление активами" && ready && !remote}
+      {:else if screen === "MTLAP"}
+        <section>
+          <h2>MTLAP</h2>
+          <button class="light" onclick={() => run(openMtlap)}>
+            Обновить записи
+          </button>
+          {#each mtlapEntries as entry}
+            <div class="line">
+              <b>
+                {entry.key.startsWith("RecommendToMTLA")
+                  ? "Рекомендация"
+                  : entry.key === "mtla_c_delegate"
+                    ? "Делегирование C"
+                    : "Делегирование A"}
+              </b><code>{entry.value}</code>
+            </div>
+          {:else}<p>Записей MTLAP нет.</p>{/each}
+          {#if ready && !remote}
+            <label>
+              Действие<select bind:value={mtlapAction}>
+                <option value="recommend">Добавить рекомендацию</option>
+                <option value="a">Делегирование A</option>
+                <option value="c">Делегирование C</option>
+              </select>
+            </label>
+            <label>
+              Адрес получателя<input
+                bind:value={mtlapAddress}
+                placeholder="G…"
+              />
+            </label>
+            <button
+              disabled={!mtlapAddress.trim()}
+              onclick={() => run(() => reviewMtlap(mtlapAddress.trim()))}
+            >
+              Проверить запись
+            </button>
+            {#if mtlapAction === "c"}<button
+                onclick={() => run(() => reviewMtlap("ready"))}
+              >
+                Отметить готовность C
+              </button>{/if}
+            {#if mtlapAction !== "recommend"}<button
+                class="light"
+                onclick={() => run(() => reviewMtlap(null))}
+              >
+                Отозвать делегирование
+              </button>{/if}
+          {:else}<p>
+              Редактирование доступно с открытым локальным ключом.
+            </p>{/if}
+        </section>
+      {:else if screen === "Управление активами" && canManageAssets}
         <section>
           <h2>Добавить актив</h2>
           <label>
@@ -1208,7 +1317,7 @@
           <button class="light" onclick={() => run(refresh)}>
             Обновить баланс
           </button>
-          {#each assets.filter((item) => item.issuer && !item.id.startsWith("pool/")) as item}
+          {#each assets.filter((item) => item.issuer && item.issuer !== a && !item.id.startsWith("pool/")) as item}
             <div class="line">
               <b>{item.code} · {item.value}</b>
               {@render identity("Эмитент", item.issuer!)}
@@ -1229,9 +1338,10 @@
           {#key a}
             <Orders
               account={a}
-              editable={ready && !remote}
+              editable={canManageAssets}
+              tokenOnly={!!remote}
               review={(draft) => {
-                if (!ready || remote || screen !== "Ордера") return;
+                if (!canManageAssets || screen !== "Ордера") return;
                 const view = w.inspectXdr(draft.raw, a);
                 navigate("Подписать");
                 orderDraft = draft;
@@ -1348,7 +1458,7 @@
           <code>{a}</code>
           {#if !envelope}
             <label>
-              Транзакция Testnet
+              Транзакция · {networkLabel}
               <textarea
                 aria-label="XDR"
                 placeholder="Вставьте XDR или web+stellar:…"
@@ -1375,13 +1485,13 @@
                 />
               </label>{/if}
             {#if hints?.missingNetwork}<label>
-                <input type="checkbox" bind:checked={acceptNetwork} /> Сеть не указана.
-                Использовать Testnet
+                <input type="checkbox" bind:checked={acceptNetwork} /> Сеть не
+                указана. Использовать {networkLabel}
               </label>{/if}
             <p>
               {remote
                 ? canSwap
-                  ? "Сервер принимает один платёж или обмен на свой адрес."
+                  ? "Сервер принимает одну операцию. Перевод токена, обмен, ордер или трастлайн."
                   : "Сервер принимает одиночный платёж."
                 : "Можно добавить подпись к уже подписанной транзакции."}
             </p>
@@ -1409,6 +1519,8 @@
                 </code>
               {/if}
             {/if}
+            {#if reviewingMtlap}<p>Запись MTLAP</p>
+              <code>{reviewingMtlap}</code>{/if}
             {#if trustDraft}
               {#if trustDraft.close}<p>
                   После закрытия вы не сможете получать этот актив до повторного
@@ -1483,7 +1595,7 @@
                 {#each op.lines as line}<p><bdi>{line}</bdi></p>{/each}
               </div>
             {/each}
-            <p>Хеш Testnet</p>
+            <p>Хеш · {networkLabel}</p>
             <code>{envelope.hash}</code>
             {#if signed}
               {@render signedActions()}
@@ -1495,7 +1607,7 @@
                     const current = envelope!;
                     if (orderDraft?.previous) {
                       await currentOrder(a, orderDraft.previous);
-                      if (envelope !== current || !ready) return;
+                      if (envelope !== current || !canManageAssets) return;
                     }
                     const result = remote
                       ? await serverSign(remote, current.raw)
@@ -1509,20 +1621,23 @@
             {/if}
             <button
               onclick={() => {
-                if (trustDraft) navigate("Управление активами");
+                if (reviewingMtlap) navigate("MTLAP");
+                else if (trustDraft) navigate("Управление активами");
                 else if (orderDraft) navigate("Ордера");
                 else if (swapQuote) navigate("Обмен");
                 else resetDraft();
                 status = "";
               }}
             >
-              {trustDraft
-                ? "К активам"
-                : orderDraft
-                  ? "К ордерам"
-                  : swapQuote
-                    ? "К параметрам обмена"
-                    : "Новый XDR"}
+              {reviewingMtlap
+                ? "К MTLAP"
+                : trustDraft
+                  ? "К активам"
+                  : orderDraft
+                    ? "К ордерам"
+                    : swapQuote
+                      ? "К параметрам обмена"
+                      : "Новый XDR"}
             </button>
           {/if}
         </section>
@@ -1536,7 +1651,7 @@
                   </option>{:else}<option disabled value="">
                     Выберите токен
                   </option>{/if}
-                {#each assets.filter((x) => x.transfer && x.issuer) as item}<option
+                {#each assets.filter((x) => x.transfer && x.issuer && x.issuer !== a) as item}<option
                     value={item.id}
                   >
                     {item.code} · {item.issuer}
@@ -1584,7 +1699,7 @@
             </button>
             <textarea
               aria-label="XDR"
-              placeholder="Или вставьте Testnet XDR"
+              placeholder="Или вставьте XDR"
               bind:value={raw}
               oninput={() => {
                 draft = undefined;
@@ -1716,7 +1831,7 @@
                   checking = true;
                   recovery = "";
                   status =
-                    "Проверьте файл mtl-testnet.json в загрузках. Храните пароль отдельно.";
+                    "Проверьте файл mtl-wallet.json в загрузках. Храните пароль отдельно.";
                 })}
             >
               Скачать копию
@@ -1775,7 +1890,9 @@
     {/if}
   </fieldset>
   <footer>
-    Stellar Testnet · Только тестовые средства<Updates
+    {isTestnet
+      ? "Stellar Testnet · Только тестовые средства"
+      : "Stellar"}<Updates
       lock={() => {
         if (a) lock();
       }}

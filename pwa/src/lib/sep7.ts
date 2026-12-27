@@ -1,8 +1,8 @@
+import { networkPassphrase, networkLabel } from "./stellar-network";
 import {
   Asset,
   Keypair,
   Memo,
-  Networks,
   Transaction,
   xdr,
 } from "@stellar/stellar-sdk/base";
@@ -116,7 +116,7 @@ export function parseUri(uri: string) {
   }
   const field = (k: string) => params.get(k) ?? "";
   const net = field("network_passphrase");
-  if (net && net !== Networks.TESTNET)
+  if (net && net !== networkPassphrase)
     fail("Эта ссылка предназначена для другой сети.");
   const domain = field("origin_domain"),
     signature = field("signature");
@@ -143,7 +143,7 @@ function rewrite(
   raw: string,
   changes: Partial<Pick<xdr.Transaction, "sourceAccount" | "seqNum" | "memo">>,
 ) {
-  const original = new Transaction(raw, Networks.TESTNET);
+  const original = new Transaction(raw, networkPassphrase);
   const env = original.toEnvelope();
   if (original.signatures.length)
     fail("Нельзя менять уже подписанную транзакцию.");
@@ -153,7 +153,7 @@ function rewrite(
     xdr.TransactionEnvelope.envelopeTypeTx(
       new xdr.TransactionV1Envelope({ tx, signatures: [] }),
     ),
-    Networks.TESTNET,
+    networkPassphrase,
   ).toXDR();
 }
 async function payXdr(field: (k: string) => string, a: string, amount: string) {
@@ -188,7 +188,7 @@ export async function prepareUri(
   uri: string,
   a: string,
   amount: string,
-  acceptTestnet: boolean,
+  acceptNetwork: boolean,
 ) {
   try {
     const {
@@ -201,8 +201,8 @@ export async function prepareUri(
       missingNetwork,
       needsAmount,
     } = parseUri(uri);
-    if (missingNetwork && !acceptTestnet)
-      fail("Подтвердите использование Testnet.");
+    if (missingNetwork && !acceptNetwork)
+      fail("Подтвердите использование " + networkLabel + ".");
     if (needsAmount && !amount) fail("Введите сумму.");
     if (domain) await authenticate(uri, domain, signature);
     if (field("pubkey") && field("pubkey") !== a)
@@ -254,7 +254,7 @@ export function paymentUri(
   const amount = input.trim().replace(",", ".");
   const fields = new URLSearchParams({
     destination: address(destination),
-    network_passphrase: Networks.TESTNET,
+    network_passphrase: networkPassphrase,
     asset_code: asset.code,
   });
   if (asset.issuer) fields.set("asset_issuer", asset.issuer);

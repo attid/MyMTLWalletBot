@@ -200,3 +200,61 @@ def test_swap_contract(receive, case):
         assert error.value.status_code == 422
         if case == "native":
             assert error.value.detail == "free_policy"
+
+
+@pytest.mark.parametrize(
+    "operation", ["order", "native_order", "native_cancel", "trust"]
+)
+def test_market_operations(operation):
+    builder = TransactionBuilder(Account(SOURCE, 7), payments.NETWORK, 100)
+    builder.add_time_bounds(0, int(time.time()) + 100)
+    own = Asset("OWN", SOURCE)
+    if operation == "trust":
+        builder.append_change_trust_op(TOKEN, "100")
+    elif operation == "order":
+        builder.append_manage_sell_offer_op(own, Asset.native(), "1", "0.5")
+    else:
+        cancel = operation == "native_cancel"
+        builder.append_manage_sell_offer_op(
+            Asset.native(), TOKEN, "0" if cancel else "1", "1", 42 if cancel else 0
+        )
+    raw = builder.build().to_xdr()
+    if operation == "native_order":
+        with pytest.raises(HTTPException) as error:
+            payments.canonical(raw, (SOURCE,))
+        assert error.value.detail == "free_policy"
+    else:
+        assert payments.canonical(raw, (SOURCE,)).to_xdr() == raw
+
+
+@pytest.mark.parametrize("offer_id", [0, 42])
+def test_extra_reserve_only_for_new_order(offer_id, monkeypatch):
+    builder = TransactionBuilder(Account(SOURCE, 7), payments.NETWORK, 100)
+    builder.add_time_bounds(0, int(time.time()) + 100)
+    tx = builder.append_manage_sell_offer_op(
+        TOKEN, Asset.native(), "1", "1", offer_id
+    ).build()
+    account = Mock()
+    account.json.return_value = {
+        "account_id": SOURCE,
+        "sequence": "7",
+        "subentry_count": 1,
+        "num_sponsoring": 0,
+        "num_sponsored": 0,
+        "balances": [
+            {"asset_type": "native", "balance": "2", "selling_liabilities": "0"}
+        ],
+    }
+    ledger = Mock()
+    ledger.json.return_value = {
+        "_embedded": {"records": [{"base_reserve_in_stroops": 5000000}]}
+    }
+    get = Mock(side_effect=[account, ledger])
+    monkeypatch.setattr(payments.httpx, "get", get)
+    if offer_id:
+        payments.check_ledger(tx, SOURCE)
+        assert get.call_count == 1
+    else:
+        with pytest.raises(HTTPException) as error:
+            payments.check_ledger(tx, SOURCE)
+        assert error.value.detail == "free_reserve"
