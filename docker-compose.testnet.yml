@@ -78,7 +78,7 @@ services:
   link-device:
     <<: *link
     networks: [device,data,lookup]
-    volumes: ["./wallet_api/.local/device/server:/tls:ro","./wallet_api/.local/signing:/signing:ro", "./bot/core/domain/free_wallet_rules.py:/app/free_wallet_rules.py:ro"]
+    volumes: ["./wallet_api/.local/device/server:/tls:ro","./wallet_api/.local/signing:/signing:ro", "./bot/core/domain/free_wallet_rules.py:/app/free_wallet_rules.py:ro", "./bot/other/stellar_xdr.py:/app/stellar_xdr.py:ro"]
     environment: {WALLET_NETWORK: testnet, LINK_ROLE: device, TESTNET_SIGNER: "${TESTNET_SIGNER:-}"}
 
   link-telegram:

@@ -104,9 +104,18 @@ def create_app(network: str) -> FastAPI:
                         headers=headers,
                     )
                 if result.status_code != 200:
-                    return JSONResponse(
-                        {"code": "request_failed"}, status_code=result.status_code
-                    )
+                    code = "request_failed"
+                    if result.status_code == 422 and path in (
+                        "/v1/sign/prepare",
+                        "/v1/sign/confirm",
+                    ):
+                        try:
+                            detail = result.json().get("detail")
+                        except (AttributeError, ValueError):
+                            detail = None
+                        if detail in ("free_xlm", "free_policy"):
+                            code = detail
+                    return JSONResponse({"code": code}, status_code=result.status_code)
                 response = JSONResponse(result.json())
                 if "set-cookie" in result.headers:
                     response.headers["set-cookie"] = result.headers["set-cookie"]

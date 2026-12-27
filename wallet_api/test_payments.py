@@ -3,7 +3,14 @@ from unittest.mock import Mock
 
 import pytest
 from fastapi import HTTPException
-from stellar_sdk import Account, Asset, Keypair, Network, TransactionBuilder
+from stellar_sdk import (
+    Account,
+    Asset,
+    Keypair,
+    Network,
+    TransactionBuilder,
+    TransactionEnvelope,
+)
 
 import payments
 
@@ -58,6 +65,8 @@ def test_denied(case):
     with pytest.raises(HTTPException) as error:
         payments.canonical(raw, (TO if case == "wrong-source" else SOURCE,))
     assert error.value.status_code == 422
+    if case == "native":
+        assert error.value.detail == "free_xlm"
 
 
 def test_network():
@@ -65,7 +74,7 @@ def test_network():
     tx.sign(KEY)
     signature = tx.signatures[0].signature
     KEY.verify(tx.hash(), signature)
-    public = payments.TransactionEnvelope.from_xdr(
+    public = TransactionEnvelope.from_xdr(
         tx.to_xdr(), Network.PUBLIC_NETWORK_PASSPHRASE
     )
     from stellar_sdk.exceptions import BadSignatureError
@@ -142,3 +151,20 @@ def test_grant_cannot_follow_another_device_or_source(device, source):
     with pytest.raises(HTTPException) as error:
         payments.access(cur, device, 123, source, grant)
     assert error.value.status_code == 403
+
+
+def test_shared_policy_checks_non_payment_before_endpoint_format():
+    builder = TransactionBuilder(Account(SOURCE, 7), payments.NETWORK, 100)
+    builder.add_time_bounds(0, int(time.time()) + 120)
+    builder.append_path_payment_strict_send_op(
+        destination=TO,
+        send_asset=Asset.native(),
+        send_amount="1",
+        dest_asset=TOKEN,
+        dest_min="1",
+        path=[],
+    )
+    with pytest.raises(HTTPException) as error:
+        payments.canonical(builder.build().to_xdr(), (SOURCE,))
+    assert error.value.status_code == 422
+    assert error.value.detail == "free_policy"

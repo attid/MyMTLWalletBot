@@ -15,6 +15,11 @@ from typing import Optional
 import aiohttp
 from loguru import logger
 from other.config_reader import config
+from other.stellar_xdr import (
+    _decode_contract_address,
+    _decode_sc_symbol,
+    is_invoke_host_safe_for_free as is_invoke_host_safe_for_free,
+)
 from stellar_sdk import (
     Account,
     StrKey,
@@ -33,20 +38,6 @@ class SorobanInvocation:
     contract_id: str
     function_name: str
     depth: int  # 0 = root invocation from auth entry
-
-
-def _decode_sc_symbol(symbol) -> str:
-    raw = getattr(symbol, "sc_symbol", None)
-    if isinstance(raw, bytes):
-        return raw.decode("utf-8", errors="replace")
-    return str(symbol)
-
-
-def _decode_contract_address(address) -> str:
-    try:
-        return StrKey.encode_contract(address.contract_id.contract_id.hash)
-    except Exception:
-        return address.contract_id.contract_id.hash.hex()
 
 
 def _decode_sc_string(sc_string) -> str:
@@ -272,75 +263,6 @@ def has_non_empty_sub_invocations(envelope: TransactionEnvelope) -> bool:
             if getattr(root, "sub_invocations", None):
                 return True
     return False
-
-
-def is_invoke_host_safe_for_free(operation, forbidden_contract_id: str) -> bool:
-    """Return True if an InvokeHostFunction op is safe for a free wallet.
-
-    Rules:
-      - must have at least one auth entry with a non-empty sub_invocations list
-      - every contract touched in the auth tree (root + all sub_invocations)
-        must differ from ``forbidden_contract_id`` (the XLM Soroban wrapper)
-      - every sub_invocation in the tree must be a ``transfer`` call
-        (whitelist: transfer_from/approve/mint/burn/unknown → unsafe)
-      - the root invocation's function name is not constrained (dapps call
-        ``swap``/``deposit``/``capture`` etc. on their own contracts)
-      - the root ``host_function.invoke_contract.contract_address`` must also
-        differ from ``forbidden_contract_id``
-    """
-    hf = getattr(operation, "host_function", None)
-    ic = getattr(hf, "invoke_contract", None) if hf is not None else None
-    if ic is not None:
-        root_contract = _decode_contract_address(ic.contract_address)
-        if root_contract == forbidden_contract_id:
-            return False
-
-    auth_entries = getattr(operation, "auth", None) or []
-    if not auth_entries:
-        return False
-
-    found_sub_invocation = False
-
-    for auth_entry in auth_entries:
-        root = getattr(auth_entry, "root_invocation", None)
-        if root is None:
-            return False
-
-        root_fn = getattr(root.function, "contract_fn", None)
-        if root_fn is not None:
-            root_contract_id = _decode_contract_address(root_fn.contract_address)
-            if root_contract_id == forbidden_contract_id:
-                return False
-
-        subs = getattr(root, "sub_invocations", None) or []
-        if subs:
-            found_sub_invocation = True
-
-        if not _check_sub_invocations_recursive(subs, forbidden_contract_id):
-            return False
-
-    return found_sub_invocation
-
-
-def _check_sub_invocations_recursive(
-    sub_invocations, forbidden_contract_id: str
-) -> bool:
-    for sub in sub_invocations:
-        contract_fn = getattr(sub.function, "contract_fn", None)
-        if contract_fn is None:
-            return False
-        function_name = _decode_sc_symbol(contract_fn.function_name)
-        if function_name != "transfer":
-            return False
-        contract_id = _decode_contract_address(contract_fn.contract_address)
-        if contract_id == forbidden_contract_id:
-            return False
-        nested = getattr(sub, "sub_invocations", None) or []
-        if nested and not _check_sub_invocations_recursive(
-            nested, forbidden_contract_id
-        ):
-            return False
-    return True
 
 
 async def _render_single_transfer(contract_fn) -> Optional[str]:

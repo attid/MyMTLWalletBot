@@ -11,7 +11,7 @@ from pathlib import Path
 
 import httpx
 from fastapi import HTTPException, Request
-from free_wallet_rules import FREE_WALLET_LIMIT, free_payment_allowed
+from free_wallet_rules import FREE_WALLET_LIMIT
 from pydantic import BaseModel, ConfigDict, Field
 from stellar_sdk import (
     Account,
@@ -19,10 +19,10 @@ from stellar_sdk import (
     Network,
     TextMemo,
     TransactionBuilder,
-    TransactionEnvelope,
 )
 from stellar_sdk.exceptions import SdkError
 from stellar_sdk.operation import Payment
+from stellar_xdr import FreeWalletPolicyError, check_xdr
 from xdrlib3 import Error as XDRError
 
 from registry import owner_epoch, transaction
@@ -49,7 +49,7 @@ class Confirm(Ticket):
 
 def canonical(raw, sources):
     try:
-        envelope = TransactionEnvelope.from_xdr(raw, NETWORK)
+        envelope = check_xdr(raw, NETWORK, for_free_account=True, sign_as_source=True)
         tx = envelope.transaction
         source = tx.source.account_id
         (op,) = tx.operations
@@ -57,7 +57,6 @@ def canonical(raw, sources):
         if (
             not isinstance(op, Payment)
             or source not in sources
-            or not free_payment_allowed(op)
             or op.asset.issuer == source
             or Decimal(op.amount) <= 0
             or op.destination.account_id == source
@@ -79,6 +78,9 @@ def canonical(raw, sources):
         if builder.build().to_xdr() != raw:
             raise ValueError
         return envelope
+    except FreeWalletPolicyError as exc:
+        code = "free_xlm" if exc.operation_type == "Payment" else "free_policy"
+        raise HTTPException(422, detail=code) from None
     except (
         ValueError,
         AttributeError,

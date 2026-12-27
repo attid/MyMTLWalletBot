@@ -909,24 +909,24 @@
             >
               Подготовить
             </button>
-            {#if !remote}<textarea
-                aria-label="XDR"
-                placeholder="Или вставьте Testnet XDR"
-                bind:value={raw}
-                oninput={() => {
-                  draft = undefined;
+            <textarea
+              aria-label="XDR"
+              placeholder="Или вставьте Testnet XDR"
+              bind:value={raw}
+              oninput={() => {
+                draft = undefined;
+                signed = "";
+              }}></textarea>
+            <button
+              onclick={() =>
+                run(() => {
+                  external = true;
+                  draft = w.review(raw, a);
                   signed = "";
-                }}></textarea>
-              <button
-                onclick={() =>
-                  run(() => {
-                    external = true;
-                    draft = w.review(raw, a);
-                    signed = "";
-                  })}
-              >
-                Проверить XDR
-              </button>{/if}
+                })}
+            >
+              Проверить XDR
+            </button>
           {:else}
             <button
               onclick={() => {
@@ -950,7 +950,7 @@
                 {draft.memo ? JSON.stringify(draft.memo) : "нет"}
               </bdi>
             </p>
-            {#if external}<p>
+            {#if external && !remote}<p>
                 Для внешнего XDR баланс, номер и линии доверия в сети не
                 проверяются.
               </p>{/if}

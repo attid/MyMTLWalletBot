@@ -268,6 +268,47 @@ try {
         await click("Обновить баланс");
         await page.getByText("Активы", { exact: true }).waitFor();
         await click("Перевод");
+        if (!index) {
+          const native = new TransactionBuilder(new Account(w.address, "1"), {
+            fee: "100",
+            networkPassphrase: Networks.TESTNET,
+            timebounds: {
+              minTime: 0,
+              maxTime: Math.floor(Date.now() / 1000) + 180,
+            },
+          })
+            .addOperation(
+              Operation.payment({
+                destination: addresses[0],
+                asset: Asset.native(),
+                amount: "0.125",
+              }),
+            )
+            .build()
+            .toXDR();
+          await page.getByLabel("XDR", { exact: true }).fill(native);
+          await click("Проверить XDR");
+          const rejected = page.waitForResponse((r) =>
+            r.url().endsWith("/sign/prepare"),
+          );
+          await click("Подтвердить с Passkey");
+          const response = await rejected;
+          assert.equal(response.request().postDataJSON().unsignedXdr, native);
+          assert.equal(response.status(), 422);
+          assert.deepEqual(await response.json(), { code: "free_xlm" });
+          await page
+            .getByText("Сервер отклонил перевод XLM с бесплатного кошелька.")
+            .waitFor();
+          assert.equal(await page.getByLabel("Подписанный XDR").count(), 0);
+          assert.equal(await page.getByText("Отправить в Testnet").count(), 0);
+          if (process.env.MTL_SHOTS)
+            await page.screenshot({
+              path: process.env.MTL_SHOTS + "/denied.png",
+              fullPage: true,
+            });
+          console.log("XLM rejected by server, no signature");
+          await click("Вернуться к вводу");
+        }
         await page
           .getByRole("combobox", { name: "Актив" })
           .selectOption("DEMO:" + addresses[0]);

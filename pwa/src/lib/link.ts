@@ -129,6 +129,23 @@ export async function api(
     body: body ? JSON.stringify(body) : undefined,
     signal: AbortSignal.timeout(10000),
   });
+  if (
+    response.status === 422 &&
+    (path === "sign/prepare" || path === "sign/confirm")
+  ) {
+    const { code } = await response.json();
+    if (code === "free_xlm")
+      throw new PaymentError(
+        "Сервер отклонил перевод XLM с бесплатного кошелька.",
+      );
+    if (code === "free_policy")
+      throw new PaymentError(
+        "Сервер отклонил операцию по правилам бесплатного кошелька.",
+      );
+    throw new PaymentError(
+      "Сервер не принял XDR. Проверьте формат платежа и срок действия.",
+    );
+  }
   if (!response.ok) throw Error(String(response.status));
   return response.json();
 }
@@ -214,8 +231,6 @@ export async function serverSign(grant: Grant, raw: string) {
   check(
     binding && grant.kind === "free" && grant.capabilities.includes("payment"),
   );
-  const details = review(raw, grant.address);
-  check(details.issuer);
   const tx = new Transaction(raw, Networks.TESTNET);
   const hash = Array.from(tx.hash(), (b) =>
     b.toString(16).padStart(2, "0"),
@@ -265,6 +280,7 @@ export async function serverSign(grant: Grant, raw: string) {
       proof,
     });
   } catch (error) {
+    if (error instanceof PaymentError) throw error;
     const { nonce } = await api("session/challenge", { action: "status" });
     const status = await api(
       "sign/status",
