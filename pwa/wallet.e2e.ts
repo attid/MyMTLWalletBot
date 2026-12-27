@@ -204,6 +204,9 @@ test("asset selection, history and decoded review", async ({ page }) => {
   await click("Импорт ключа");
   await click("Обновить баланс");
   await expect(page.getByText("USD · 2")).toBeVisible();
+  await expect(
+    page.getByRole("button", { name: "Управление активами" }),
+  ).toHaveCount(0);
   await click("История");
   await click("Загрузить историю");
   await expect(page.getByText("Операций · 2")).toBeVisible();
@@ -211,6 +214,21 @@ test("asset selection, history and decoded review", async ({ page }) => {
   await click("Кошельки");
   await password.fill("testing only 123");
   await click("Открыть");
+  await click("Управление активами");
+  await expect(
+    page.getByText(/Для закрытия нужен нулевой баланс/),
+  ).toBeVisible();
+  await page.getByLabel("Код актива").fill("USD");
+  await page.getByLabel("Адрес эмитента").fill(issuer);
+  await click("Открыть линию доверия");
+  await expect(page.getByText(/уже открыта/)).toBeVisible();
+  await page.getByLabel("Адрес эмитента").fill(to);
+  await click("Открыть линию доверия");
+  await expect(page.getByText(/Дополнительный резерв/)).toBeVisible();
+  await click("Добавить подпись");
+  await expect(page.getByLabel("Подписанный XDR")).not.toHaveValue("");
+  await click("К активам");
+  await click("Кошельки");
   await click("Перевод");
   await page
     .getByRole("combobox", { name: "Актив", exact: true })

@@ -1,4 +1,30 @@
 <script lang="ts">
+  import { prepareTrust } from "../lib/trust";
+  let trustDraft = $state<Awaited<ReturnType<typeof prepareTrust>>>();
+  let trustCode = $state(""),
+    trustIssuer = $state("");
+  async function openTrust() {
+    const version = selectionVersion;
+    await refresh();
+    if (version !== selectionVersion || !ready || remote) return;
+    trustCode = trustIssuer = "";
+    navigate("Управление активами");
+  }
+  async function reviewTrust(code: string, issuer: string, close: boolean) {
+    const version = selectionVersion;
+    const draft = await prepareTrust(a, code, issuer, close);
+    if (
+      version !== selectionVersion ||
+      !ready ||
+      remote ||
+      screen !== "Управление активами"
+    )
+      return;
+    const view = w.inspectXdr(draft.raw, a);
+    navigate("Подписать");
+    trustDraft = draft;
+    envelope = view;
+  }
   import Orders from "../lib/Orders.svelte";
   import { currentOrder, type OrderDraft } from "../lib/orders";
   let orderDraft = $state<OrderDraft>();
@@ -367,6 +393,7 @@
     status = "";
     dismiss = false;
     try {
+      const trust = send && trustDraft;
       const order = send ? orderDraft : undefined;
       if (send && order?.previous) {
         await currentOrder(source, order.previous);
@@ -402,6 +429,19 @@
         return;
       }
       w.forgetPayment(source, request.hash);
+      if (trust && outcome === "confirmed" && ready) {
+        navigate("Управление активами");
+        trustCode = trustIssuer = "";
+        try {
+          await refresh();
+        } catch {
+          if (a === source && selectionVersion === version)
+            status =
+              "Подтверждено · " + request.hash + " · Обновите баланс вручную.";
+          return;
+        }
+        if (a !== source || selectionVersion !== version) return;
+      }
       if (order && outcome === "confirmed" && ready) navigate("Ордера");
       status =
         (outcome === "confirmed" ? "Подтверждено · " : "Платёж отклонён · ") +
@@ -420,6 +460,7 @@
   function resetDraft() {
     clearRequest();
     orderDraft = undefined;
+    trustDraft = undefined;
     swapQuote = undefined;
     draft = envelope = undefined;
     signed = raw = "";
@@ -537,6 +578,7 @@
                     "Подписать",
                     "Обмен",
                     "Ордера",
+                    "Управление активами",
                   ].includes(screen)),
             }}
             onclick={() => navigate(item)}
@@ -816,6 +858,9 @@
                 Подписать
               </button>{/if}
             <button onclick={() => navigate("Ордера")}>Ордера</button>
+            {#if ready && !remote}<button onclick={() => run(openTrust)}>
+                Управление активами
+              </button>{/if}
           </div>
         </article>
         {#if common}<p>
@@ -1012,6 +1057,56 @@
               }}
             />{/if}
         </section>
+      {:else if screen === "Управление активами" && ready && !remote}
+        <section>
+          <h2>Добавить актив</h2>
+          <label>
+            Код актива<input
+              bind:value={trustCode}
+              autocapitalize="none"
+              spellcheck="false"
+              placeholder="DEMO"
+            />
+          </label>
+          <label>
+            Адрес эмитента<input
+              bind:value={trustIssuer}
+              autocapitalize="none"
+              spellcheck="false"
+              placeholder="G…"
+            />
+          </label>
+          <p>
+            Сверьте адрес эмитента. Один код могут использовать разные эмитенты.
+          </p>
+          <button
+            onclick={() =>
+              run(() => reviewTrust(trustCode, trustIssuer, false))}
+          >
+            Открыть линию доверия
+          </button>
+        </section>
+        <section>
+          <h2>Линии доверия</h2>
+          <button class="light" onclick={() => run(refresh)}>
+            Обновить баланс
+          </button>
+          {#each assets.filter((item) => item.issuer && !item.id.startsWith("pool/")) as item}
+            <div class="line">
+              <b>{item.code} · {item.value}</b>
+              {@render identity("Эмитент", item.issuer!)}
+              {#if Number(item.value) === 0}
+                <button
+                  class="danger"
+                  onclick={() =>
+                    run(() => reviewTrust(item.code, item.issuer!, true))}
+                >
+                  Закрыть линию {item.code}
+                </button>
+              {:else}<small>Для закрытия нужен нулевой баланс.</small>{/if}
+            </div>
+          {:else}<p>Нет открытых линий доверия.</p>{/each}
+        </section>
       {:else if screen === "Ордера"}
         <section>
           {#key a}
@@ -1120,13 +1215,17 @@
           <h2>
             {signed
               ? "Подпись добавлена"
-              : orderDraft
-                ? orderDraft.cancel
-                  ? "Проверьте отмену"
-                  : "Проверьте ордер"
-                : swapQuote
-                  ? "Проверьте обмен"
-                  : "Подписать XDR или SEP-7"}
+              : trustDraft
+                ? trustDraft.close
+                  ? "Проверьте закрытие линии"
+                  : "Проверьте открытие линии"
+                : orderDraft
+                  ? orderDraft.cancel
+                    ? "Проверьте отмену"
+                    : "Проверьте ордер"
+                  : swapQuote
+                    ? "Проверьте обмен"
+                    : "Подписать XDR или SEP-7"}
           </h2>
           <p>Подписант · {remote ? "Сервер" : "На устройстве"}</p>
           <code>{a}</code>
@@ -1192,6 +1291,16 @@
                   ).pathname}
                 </code>
               {/if}
+            {/if}
+            {#if trustDraft}
+              {#if trustDraft.close}<p>
+                  После закрытия вы не сможете получать этот актив до повторного
+                  открытия линии.
+                </p>
+              {:else}<p>
+                  Дополнительный резерв · {trustDraft.reserve} XLM. Линия открывается
+                  с максимальным лимитом. Эмитент может потребовать авторизацию.
+                </p>{/if}
             {/if}
             {#if orderDraft}
               {#if orderDraft.previous}
@@ -1283,17 +1392,20 @@
             {/if}
             <button
               onclick={() => {
-                if (orderDraft) navigate("Ордера");
+                if (trustDraft) navigate("Управление активами");
+                else if (orderDraft) navigate("Ордера");
                 else if (swapQuote) navigate("Обмен");
                 else resetDraft();
                 status = "";
               }}
             >
-              {orderDraft
-                ? "К ордерам"
-                : swapQuote
-                  ? "К параметрам обмена"
-                  : "Новый XDR"}
+              {trustDraft
+                ? "К активам"
+                : orderDraft
+                  ? "К ордерам"
+                  : swapQuote
+                    ? "К параметрам обмена"
+                    : "Новый XDR"}
             </button>
           {/if}
         </section>
