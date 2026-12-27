@@ -27,6 +27,7 @@ from registry import (
     transaction,
     wallets,
 )
+from web_origin import ORIGIN, RP_ID
 
 if os.environ.get("WALLET_NETWORK") != "testnet":
     raise RuntimeError("Testnet only")
@@ -190,6 +191,7 @@ def bot(body: Bot):
             manage_devices=body.manage_devices,
             inbox=receive,
             state="approved",
+            device=secrets.token_urlsafe(24),
             challenge=secrets.token_urlsafe(32),
             selected={i: live[i] for i in body.ids},
         )
@@ -206,8 +208,8 @@ def finish(body: Finish):
         credential = verify_registration_response(
             credential=body.credential,
             expected_challenge=decode(r["challenge"]),
-            expected_rp_id="localhost",
-            expected_origin="https://localhost:8443",
+            expected_rp_id=RP_ID,
+            expected_origin=ORIGIN,
             require_user_verification=True,
         )
         public(r["key"]).verify(
@@ -224,7 +226,7 @@ def finish(body: Finish):
         )
     except (InvalidSignature, WebAuthnException, ValueError, KeyError, TypeError):
         raise HTTPException(403) from None
-    device = secrets.token_urlsafe(24)
+    device = r.get("device") or secrets.token_urlsafe(24)
     replace(body.rid, old, {"state": "consumed", "expires": r["expires"]})
     commit_grants(
         body.rid,
@@ -253,6 +255,13 @@ def status(body: Status):
         )
     except InvalidSignature:
         raise HTTPException(403) from None
+    if r["state"] == "approved" and "device" in r:
+        return {
+            "state": "approved",
+            "challenge": r["challenge"],
+            "device": r["device"],
+            "count": len(r["selected"]),
+        }
     return {"state": r["state"], "challenge": r.get("challenge")}
 
 

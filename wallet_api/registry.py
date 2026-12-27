@@ -10,13 +10,13 @@ from free_wallet_rules import FREE_WALLET_LIMIT
 from stellar_sdk import Keypair
 
 SCHEMA = {
-    "WALLET_DEVICE_INFO": "device_id varchar(32) primary key references wallet_devices, can_manage smallint default 0, created_at timestamp default current_timestamp, last_login timestamp",
     "WALLET_BACKUP_ACCESS": "device_id varchar(32),wallet_id integer,primary key(device_id,wallet_id)",
     "WALLET_BACKUPS": "copy_id varchar(22) primary key, owner_id bigint not null, address_snapshot varchar(56) not null, credential_hash char(64) unique, credential_key varchar(2048), sign_count bigint, payload varchar(1024)",
     "WALLET_PAYMENTS": "request_id varchar(32) primary key, device_id varchar(32), wallet_id integer, tx_hash char(64) unique, signed_at timestamp default current_timestamp",
     "WALLET_OWNERS": "owner_id bigint primary key, epoch integer not null",
     "MYMTLWALLETBOT": "id integer primary key,user_id bigint, public_key varchar(56),need_delete smallint default 0, free_wallet smallint, use_pin smallint",
     "WALLET_DEVICES": "device_id varchar(32) primary key,owner_id bigint,thumbprint char(64) unique,public_key varchar(128),label varchar(80),network varchar(12),epoch integer default 1,revoked_at timestamp",
+    "WALLET_DEVICE_INFO": "device_id varchar(32) primary key references wallet_devices, can_manage smallint default 0, created_at timestamp default current_timestamp, last_login timestamp",
     "WALLET_DEVICE_CREDENTIALS": "device_id varchar(32) references wallet_devices,credential_hash char(64) primary key,credential_id blob sub_type text,credential_key blob sub_type text,sign_count bigint",
     "WALLET_DEVICE_ACCESS": "device_id varchar(32) references wallet_devices,wallet_id integer references mymtlwalletbot,address_snapshot varchar(56),permission varchar(12),grant_version integer default 1,primary key(device_id,wallet_id)",
     "WALLET_REQUESTS": "request_id varchar(32) primary key,device_id varchar(32),consumed_at timestamp default current_timestamp",

@@ -26,6 +26,7 @@ private const val HOME = "https://appassets.androidplatform.net/"
 class MainActivity : Activity() {
     private lateinit var wallet: WebView
     private val biometric = BiometricAccess(this)
+    private val backup = BackupExport(this)
     private var camera: PermissionRequest? = null
     private var picker: ValueCallback<Array<Uri>>? = null
     private var loaded = false
@@ -82,6 +83,7 @@ class MainActivity : Activity() {
 
     override fun onActivityResult(code: Int, result: Int, data: Intent?) {
         super.onActivityResult(code, result, data)
+        if (code == BackupExport.REQUEST) return backup.complete(result, data?.data)
         if (code != FILE_CODE) return
         val callback = picker ?: return
         picker = null
@@ -138,6 +140,7 @@ class MainActivity : Activity() {
             }
         }
         biometric.attach(wallet, HOME.dropLast(1))
+        backup.attach(wallet, HOME.dropLast(1))
         setContentView(wallet)
         if (state == null) receiveLink(intent)
         wallet.loadUrl(HOME)

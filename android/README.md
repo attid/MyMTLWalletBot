@@ -66,3 +66,10 @@ runs the Chromium smoke test before uploading the artifact.
 Each clean runner can generate a different debug signing key. Android may
 reject an in-place update. Uninstalling clears local wallets, so verify a
 backup first. These artifacts are for testing and have no F-Droid release key.
+
+## Backup export
+
+The local signing screen sends only the encrypted Testnet backup to the
+system document picker. Check cancellation and write errors on Android.
+After saving, reopen the file in the verification screen and enter its
+separate password. Verify the backup before clearing app data.

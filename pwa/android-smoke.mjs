@@ -72,6 +72,26 @@ try {
       },
     };
     Object.assign(window, { mtlBiometric: bridge });
+    let canceled = false;
+    const backup = {
+      onmessage: /** @type {null | ((e: MessageEvent<string>) => void)} */ (
+        null
+      ),
+      postMessage(/** @type {string} */ data) {
+        const { token, box } = JSON.parse(data);
+        const status = canceled ? "saved" : "cancel";
+        canceled = true;
+        if (status === "saved") Object.assign(window, { savedBox: box });
+        queueMicrotask(() =>
+          backup.onmessage?.(
+            new MessageEvent("message", {
+              data: JSON.stringify({ token, value: status }),
+            }),
+          ),
+        );
+      },
+    };
+    Object.assign(window, { mtlBackup: backup });
   }, link);
   await page.goto(origin);
   page.setDefaultTimeout(5000);
@@ -130,6 +150,24 @@ try {
   await password.fill("local-testing-only");
   await click("Открыть");
   await expect(page.getByText("Подписать", { exact: true })).toBeVisible();
+  await click("Сделать копию");
+  const recovery = "test-backup-only";
+  await page.getByLabel(/Отдельный пароль копии/).fill(recovery);
+  await click("Скачать копию");
+  await expect(page.getByText("Сохранение копии отменено.")).toBeVisible();
+  await click("Скачать копию");
+  await expect(page.getByText(/Файл сохранён/)).toBeVisible();
+  const box = await page.evaluate(() => Reflect.get(window, "savedBox"));
+  assert.equal(JSON.parse(box)[1], "backup");
+  assert(!box.includes(recovery));
+  await page.getByLabel("Файл копии").setInputFiles({
+    name: "mtl-wallet.json",
+    mimeType: "application/json",
+    buffer: Buffer.from(box),
+  });
+  await page.getByLabel("Пароль копии").fill(recovery);
+  await click("Проверить файл");
+  await expect(page.getByText(/Копия проверена\. Храните/)).toBeVisible();
   assert.equal(
     await page.evaluate(
       async () => (await navigator.serviceWorker.getRegistrations()).length,

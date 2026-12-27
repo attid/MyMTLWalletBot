@@ -16,3 +16,11 @@ for path in / /service-worker.js /_app/version.json; do
   curl -fsSI "$url$path" | grep -i '^cache-control: no-cache'
 done
 curl -fsSI "$url/$asset" | grep -i '^cache-control: .*immutable'
+
+# A reverse proxy forwards the public Host while terminating HTTPS.
+docker stop "$container" >/dev/null
+container=$(docker run --rm -d --read-only --tmpfs /data --cap-drop ALL -p 127.0.0.1::8080 \
+  -e WALLET_ORIGIN=https://wallet.example "$2")
+url="http://$(docker port "$container" 8080/tcp)"
+curl -fs --retry 5 --retry-all-errors --retry-delay 1 -H 'Host: wallet.example' -o /dev/null "$url/"
+test "$(curl -sS -o /dev/null -w '%{http_code}' -H 'Host: other.example' "$url/")" = 403

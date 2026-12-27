@@ -52,7 +52,7 @@ export async function mutate(
     const c = (await navigator.credentials.create({
       publicKey: {
         challenge: decode(registration),
-        rp: { name: "MTL Testnet", id: "localhost" },
+        rp: { name: "MTL Testnet", id: location.hostname },
         user: { id: decode(id), name, displayName: name },
         pubKeyCredParams: [
           { type: "public-key", alg: -7 },

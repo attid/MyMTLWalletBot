@@ -13,6 +13,7 @@ from webauthn.helpers.exceptions import WebAuthnException
 
 from registry import owner_epoch, transaction
 from sessions import decode, identity, verify_user
+from web_origin import ORIGIN, RP_ID
 
 
 def encode(raw):
@@ -182,8 +183,8 @@ def install(app, store, session, authorize):
                 reg = verify_registration_response(
                     credential=body.registration,
                     expected_challenge=decode(registration),
-                    expected_rp_id="localhost",
-                    expected_origin="https://localhost:8443",
+                    expected_rp_id=RP_ID,
+                    expected_origin=ORIGIN,
                     require_user_verification=True,
                 )
             except (WebAuthnException, ValueError, TypeError, KeyError, AttributeError):
@@ -236,8 +237,8 @@ def install(app, store, session, authorize):
                 result = verify_authentication_response(
                     credential=body.credential,
                     expected_challenge=decode(body.challenge),
-                    expected_rp_id="localhost",
-                    expected_origin="https://localhost:8443",
+                    expected_rp_id=RP_ID,
+                    expected_origin=ORIGIN,
                     credential_public_key=decode(ck),
                     credential_current_sign_count=count,
                     require_user_verification=True,

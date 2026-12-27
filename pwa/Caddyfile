@@ -4,6 +4,8 @@
 }
 
 :8080 {
+	@foreign expression `"{$WALLET_ORIGIN:}" != "" && !("{$WALLET_ORIGIN:}" in ["https://" + {http.request.hostport}, "http://" + {http.request.hostport}])`
+	respond @foreign 403
 	root * /srv
 	header {
 		-Server

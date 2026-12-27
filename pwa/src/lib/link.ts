@@ -1,7 +1,7 @@
 import { isTestnet } from "./stellar-network";
 import { Keypair, Networks, Transaction } from "@stellar/stellar-sdk/base";
 import { check, review, PaymentError } from "./domain";
-import { get, set } from "idb-keyval";
+import { get, update } from "idb-keyval";
 const storage = "testnet-installation-v1";
 type Binding = { key: CryptoKey; device: string; count: number };
 export const encode = (bytes: ArrayBuffer) =>
@@ -16,19 +16,29 @@ export const decode = (s: string) =>
 export async function available() {
   if (!isTestnet) return false;
   if (
-    location.origin !== "https://localhost:8443" ||
+    location.protocol !== "https:" ||
+    import.meta.env?.VITE_ANDROID === "1" ||
     typeof PublicKeyCredential === "undefined"
   )
     return false;
   const r = await fetch("/api/v1/capabilities", {
+    redirect: "error",
+    signal: AbortSignal.timeout(5000),
     cache: "no-store",
     credentials: "omit",
   });
+  if (!r.ok) return false;
   const caps = await r.json();
-  return caps.network === "testnet" && caps.linking === true;
+  return (
+    caps.network === "testnet" &&
+    caps.linking === true &&
+    caps.origin === location.origin &&
+    caps.rpId === location.hostname
+  );
 }
 async function request(path: string, data: object) {
   const r = await fetch("/api/v1/link/" + path, {
+    signal: AbortSignal.timeout(20000),
     method: "POST",
     redirect: "error",
     credentials: "omit",
@@ -38,8 +48,52 @@ async function request(path: string, data: object) {
   if (!r.ok) throw Error(String(r.status));
   return r.json();
 }
-export const existing = () => get<Binding>(storage);
+type Pending = Binding & { credential: string; started: number };
+// Keep the legacy binding at the top level while a replacement is pending.
+type Installation = (Binding | { device?: never }) & { pending?: Pending };
+export async function existing(): Promise<Binding | undefined> {
+  const record = await get<Installation>(storage);
+  return record?.device ? record : undefined;
+}
+
+async function settle(device: string, confirmed: boolean) {
+  await update<Installation>(storage, (value) => {
+    const pending = value?.pending;
+    if (pending?.device !== device) {
+      check(value?.device === device);
+      return value;
+    }
+    if (confirmed) return { device, key: pending.key, count: pending.count };
+    return value?.device
+      ? { device: value.device, key: value.key, count: value.count }
+      : {};
+  });
+}
+
+// A lost finish response must not replay the approval or discard the old device.
+export async function recoverLink() {
+  const pending = (await get<Installation>(storage))?.pending;
+  if (!pending) return;
+  try {
+    const result = await api("session/start", { device: pending.device });
+    check(result.credential === pending.credential);
+    await settle(pending.device, true);
+  } catch (error) {
+    if (
+      error instanceof Error &&
+      error.message === "401" &&
+      Date.now() - pending.started > 180000
+    ) {
+      await settle(pending.device, false);
+      return;
+    }
+    throw new PaymentError(
+      "Не удалось проверить регистрацию устройства. Обновите страницу через несколько минут.",
+    );
+  }
+}
 export async function startLink(label: string) {
+  await recoverLink();
   const pair = await crypto.subtle.generateKey(
     { name: "ECDSA", namedCurve: "P-256" },
     false,
@@ -63,15 +117,21 @@ export async function startLink(label: string) {
     code,
     fingerprint,
     async finish() {
-      const { state, challenge } = await request("status", {
+      const { state, challenge, device, count } = await request("status", {
         rid,
         proof: await prove("mtl-testnet.status." + rid),
       });
       if (state !== "approved") throw Error(state);
+      check(
+        typeof device === "string" &&
+          /^[A-Za-z0-9_-]{32}$/.test(device) &&
+          Number.isInteger(count) &&
+          count > 0,
+      );
       const c = (await navigator.credentials.create({
         publicKey: {
           challenge: decode(challenge),
-          rp: { name: "MTL Testnet", id: "localhost" },
+          rp: { name: "MTL Testnet", id: location.hostname },
           user: { id: decode(rid), name: label, displayName: label },
           pubKeyCredParams: [
             { type: "public-key", alg: -7 },
@@ -95,12 +155,40 @@ export async function startLink(label: string) {
       const proof = await prove(
         "mtl-testnet.finish." + rid + "." + challenge + "." + rawId,
       );
-      const { device, count } = await request("finish", {
-        rid,
-        credential,
-        proof,
-      });
-      await set(storage, { device, key: pair.privateKey, count });
+      try {
+        await update<Installation>(storage, (value) => {
+          check(!value?.pending);
+          return {
+            ...value,
+            pending: {
+              device,
+              count,
+              credential: rawId,
+              key: pair.privateKey,
+              started: Date.now(),
+            },
+          };
+        });
+      } catch {
+        throw new PaymentError(
+          "Не удалось сохранить ключ устройства. Подключение не завершено. Проверьте доступ к хранилищу.",
+        );
+      }
+      try {
+        const result = await request("finish", { rid, credential, proof });
+        check(result.device === device && result.count === count);
+        await settle(device, true);
+      } catch (error) {
+        if (
+          error instanceof Error &&
+          ["403", "409", "410", "422"].includes(error.message)
+        ) {
+          await settle(device, false);
+          throw error;
+        }
+        await recoverLink();
+        check((await existing())?.device === device);
+      }
       return count as number;
     },
   };
@@ -190,7 +278,7 @@ export async function assertion(challenge: string, credential?: string) {
   const c = (await navigator.credentials.get({
     publicKey: {
       challenge: decode(challenge),
-      rpId: "localhost",
+      rpId: location.hostname,
       userVerification: "required",
       timeout: 60000,
       allowCredentials: credential

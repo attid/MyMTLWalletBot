@@ -2,6 +2,8 @@ services:
   pwa:
     profiles: [pwa]
     image: ghcr.io/attid/mmwb-pwa:latest
+    environment:
+      WALLET_ORIGIN: "${WALLET_ORIGIN:-https://app.eurmtl.me}"
     ports: ["127.0.0.1:8080:8080"]
     read_only: true
     tmpfs: [/data]

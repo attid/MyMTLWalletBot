@@ -1,4 +1,4 @@
-import { android, available, biometric, forget } from "./android";
+import { android, available, biometric, forget, saveBackup } from "./android";
 import { isTestnet, storagePrefix } from "./stellar-network";
 import { swap } from "./swap";
 import { inspectXdr, cosign, externalHash } from "./external";
@@ -372,6 +372,7 @@ export function wallet() {
         throw new PaymentError("Пароль копии должен отличаться от локального.");
       const box = await seal(current(a), recovery, "backup");
       current(a);
+      if (android) return saveBackup(box);
       const link = document.createElement("a");
       link.href = URL.createObjectURL(new Blob([box]));
       link.download = "mtl-wallet.json";

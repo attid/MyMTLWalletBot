@@ -7,7 +7,7 @@ import httpx
 from fastapi import FastAPI, Request
 from fastapi.responses import JSONResponse
 
-ORIGIN = "https://localhost:8443"
+from web_origin import HOST, ORIGIN, RP_ID
 
 
 def create_app(network: str) -> FastAPI:
@@ -38,10 +38,7 @@ def create_app(network: str) -> FastAPI:
     @api.middleware("http")
     async def restrict(request: Request, call_next):
         headers = request.headers
-        if (
-            headers.get("host") != "localhost:8443"
-            or headers.get("origin", ORIGIN) != ORIGIN
-        ):
+        if headers.get("host") != HOST or headers.get("origin", ORIGIN) != ORIGIN:
             response = JSONResponse({"code": "forbidden"}, status_code=403)
         elif enabled and request.method == "POST" and request.url.path in paths:
             if (
@@ -71,7 +68,12 @@ def create_app(network: str) -> FastAPI:
 
     @api.get("/v1/capabilities")
     async def capabilities():
-        return {"network": network, "linking": enabled, "signing": signing}
+        return {
+            "network": network,
+            "linking": enabled,
+            "signing": signing,
+            **({"origin": ORIGIN, "rpId": RP_ID} if enabled else {}),
+        }
 
     if enabled:
         tls = ssl.create_default_context(cafile="/tls/ca.pem")

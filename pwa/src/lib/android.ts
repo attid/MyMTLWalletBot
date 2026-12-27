@@ -7,8 +7,14 @@ type Bridge = {
   onmessage: ((event: MessageEvent<string>) => void) | null;
 };
 
-async function request(op: string, account?: string, id?: string) {
-  const bridge = (window as Window & { mtlBiometric?: Bridge }).mtlBiometric;
+async function request(
+  data:
+    | { op: "save"; box: string }
+    | { op: "available" }
+    | { op: "unlock" | "enroll" | "delete"; account: string; id: string },
+) {
+  const host = window as Window & { mtlBiometric?: Bridge; mtlBackup?: Bridge };
+  const bridge = data.op === "save" ? host.mtlBackup : host.mtlBiometric;
   check(bridge && !bridge.onmessage);
   const token = crypto.randomUUID();
   try {
@@ -20,7 +26,7 @@ async function request(op: string, account?: string, id?: string) {
         clearTimeout(timeout);
         resolve(response.value);
       };
-      bridge.postMessage(JSON.stringify({ token, op, account, id }));
+      bridge.postMessage(JSON.stringify({ token, ...data }));
     });
   } finally {
     bridge.onmessage = null;
@@ -28,12 +34,16 @@ async function request(op: string, account?: string, id?: string) {
 }
 
 export async function available() {
-  return (await request("available")) === "yes";
+  return (await request({ op: "available" })) === "yes";
 }
 
 export async function biometric(account: string, existing?: string) {
   const id = existing ?? crypto.randomUUID();
-  const result = await request(existing ? "unlock" : "enroll", account, id);
+  const result = await request({
+    op: existing ? "unlock" : "enroll",
+    account,
+    id,
+  });
   if (!result)
     throw new PaymentError(
       "Биометрия не подтверждена. Вход по паролю доступен.",
@@ -44,5 +54,15 @@ export async function biometric(account: string, existing?: string) {
 }
 
 export async function forget(account: string, id: string) {
-  check((await request("delete", account, id)) === "ok");
+  check((await request({ op: "delete", account, id })) === "ok");
+}
+
+export async function saveBackup(box: string) {
+  const result = await request({ op: "save", box }).catch(() => "error");
+  if (result !== "saved")
+    throw new PaymentError(
+      result === "cancel"
+        ? "Сохранение копии отменено."
+        : "Не удалось подтвердить сохранение копии. Проверьте файл и повторите попытку.",
+    );
 }

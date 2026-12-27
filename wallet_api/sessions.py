@@ -17,6 +17,7 @@ from webauthn import verify_authentication_response
 from webauthn.helpers.exceptions import WebAuthnException
 
 from registry import manage_locked, owner_epoch, signer_addresses, transaction
+from web_origin import ORIGIN, RP_ID
 
 COOKIE = "__Host-mtl"
 TTL = 900
@@ -79,8 +80,8 @@ def verify_user(cur, device, credential, challenge, cid, credential_key, counter
         result = verify_authentication_response(
             credential=credential,
             expected_challenge=decode(challenge),
-            expected_rp_id="localhost",
-            expected_origin="https://localhost:8443",
+            expected_rp_id=RP_ID,
+            expected_origin=ORIGIN,
             credential_public_key=decode(credential_key),
             credential_current_sign_count=counter,
             require_user_verification=True,

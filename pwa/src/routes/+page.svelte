@@ -75,12 +75,6 @@
   import Cloud from "../lib/Cloud.svelte";
   let restoring = $state(false);
   let cloud = $state(false);
-  onMount(() => {
-    cloud =
-      isTestnet &&
-      location.origin === "https://localhost:8443" &&
-      typeof PublicKeyCredential !== "undefined";
-  });
   import { wallet } from "../lib/wallet";
   import GroupSettings from "../lib/GroupSettings.svelte";
   import Security from "../lib/Security.svelte";
@@ -360,6 +354,19 @@
       busy = false;
     }
   }
+  let persistent = $state<boolean>();
+  let requestedPersistence = false;
+  async function protectStorage() {
+    if (requestedPersistence) return;
+    requestedPersistence = true;
+    try {
+      if (!(await navigator.storage.persisted()))
+        await navigator.storage.persist();
+      persistent = await navigator.storage.persisted();
+    } catch {
+      persistent = false;
+    }
+  }
   async function select(id: string, grant?: Grant) {
     const sameAddress = id === a;
     remote = grant;
@@ -374,6 +381,7 @@
     name = grant ? alias(grant) : w.name(id);
     enrolled = w.enrolled(id);
     watch = !!grant || w.readonly(a);
+    if (!watch) void protectStorage();
     if (!sameAddress) {
       cache = grant ? "Нет данных" : w.cached(a);
       assets = grant ? [] : w.assets(a);
@@ -711,9 +719,19 @@
     {#if !online}<aside>
         Нет сети · доступны сохранённые данные и локальная подпись
       </aside>{/if}
+    {#if a && !watch && screen === "Кошельки" && (!verified || persistent === false)}
+      <aside>
+        {#if persistent === false}Постоянное хранение данных не подтверждено.
+        {/if}
+        {#if !verified}Сохраните и проверьте резервную копию вне приложения. Без
+          неё при очистке данных можно потерять доступ к кошельку.{:else}Храните
+          файл копии и его пароль вне приложения.{/if}
+      </aside>
+    {/if}
     <div role="status">{busy ? "Подождите…" : status}</div>
     {#if isTestnet}<Link
         bind:registered
+        bind:cloud
         bind:linking
         show={(!restoring && screen === "Добавить") || screen === "Настройки"}
         {change}
@@ -1895,7 +1913,9 @@
                   checking = true;
                   recovery = "";
                   status =
-                    "Проверьте файл mtl-wallet.json в загрузках. Храните пароль отдельно.";
+                    import.meta.env.VITE_ANDROID === "1"
+                      ? "Файл сохранён. Выберите его для проверки. Храните пароль отдельно."
+                      : "Проверьте файл mtl-wallet.json в загрузках. Храните пароль отдельно.";
                 })}
             >
               Скачать копию

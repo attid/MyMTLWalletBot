@@ -3,9 +3,11 @@
   let management = $state(false),
     rights = $state("");
   import { onMount } from "svelte";
+  import { PaymentError } from "./domain";
 
   import {
     available,
+    recoverLink,
     existing,
     startLink,
     login,
@@ -14,11 +16,13 @@
   } from "./link";
   let {
     show,
+    cloud = $bindable(false),
     linking = $bindable(false),
     registered = $bindable(false),
     change,
   }: {
     show: boolean;
+    cloud?: boolean;
     linking?: boolean;
     registered: boolean;
     change: (rows: Grant[], focus: boolean) => Promise<void>;
@@ -83,6 +87,7 @@
       waiting = false;
     }
   }
+  let storageWarning = $state("");
   let enabled = $state(false),
     opened = $state(false),
     label = $state("Мой компьютер"),
@@ -109,6 +114,13 @@
     void available()
       .then(async (ok) => {
         if (ok) {
+          cloud = true;
+          try {
+            await recoverLink();
+          } catch {
+            storageWarning =
+              "Регистрация устройства не подтверждена. Проверьте доступ к хранилищу и обновите страницу.";
+          }
           count = (await existing())?.count ?? 0;
           enabled = true;
           if (count) {
@@ -141,6 +153,11 @@
       } else pending = await startLink(label.trim());
     } catch (e) {
       const code = e instanceof Error ? e.message : "";
+      if (e instanceof PaymentError) {
+        message = e.message;
+        pending = undefined;
+        return;
+      }
       message =
         code === "pending"
           ? "Сначала подтвердите выбор в Telegram."
@@ -156,6 +173,7 @@
   }
 </script>
 
+{#if show && storageWarning}<p role="alert">{storageWarning}</p>{/if}
 {#if enabled && (show || count)}
   <section>
     {#if count && !opened}

@@ -112,3 +112,24 @@ def test_explicit_backup_subset(store, monkeypatch, ids, allowed):
             link.bot(request)
         assert error.value.status_code == 403
         store.eval.assert_not_called()
+
+
+def test_device_and_count_reserved_only_after_approval(store, monkeypatch):
+    record = json.loads(store.get.return_value)
+    record["key"] = "public"
+    store.get.return_value = json.dumps(record)
+    monkeypatch.setattr(link, "wallets", lambda *_: record["available"])
+    verifier = Mock()
+    monkeypatch.setattr(link, "public", lambda _: verifier)
+    body = link.Status(rid=RID, proof="A" * 86)
+    assert "device" not in link.status(body)
+    link.bot(link.Bot(rid=RID, owner=3, action="approve", ids=["1"]))
+    store.get.return_value = store.eval.call_args.args[-1]
+    approved = link.status(body)
+    assert approved["count"] == 1
+    assert len(approved["device"]) == 32
+    assert link.status(body) == approved
+    verifier.verify.side_effect = link.InvalidSignature()
+    with pytest.raises(HTTPException) as error:
+        link.status(body)
+    assert error.value.status_code == 403

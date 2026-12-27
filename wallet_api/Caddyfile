@@ -3,7 +3,7 @@
     auto_https disable_redirects
     skip_install_trust
 }
-https://localhost:8443 {
+https://{$WALLET_RP_ID:localhost}:8443 {
     tls internal
     header {
         -Server
