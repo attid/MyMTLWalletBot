@@ -158,3 +158,76 @@ async def test_testnet_payment_commands(mock_telegram, router_app_context, route
         (rid, 123, "request_status", []),
         (rid, 123, "cancel_request", []),
     ]
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "mode,expected", [("save", "approve"), ("both", "approve_inbox")]
+)
+async def test_per_address_backup_consent(
+    mock_telegram, router_app_context, router_bot, mode, expected
+):
+    rid = "c" * 32
+    approvals = []
+
+    async def call(req, owner, action, ids, *, backup_ids=None):
+        if action != "open":
+            approvals.append((action, ids, backup_ids))
+        return {
+            "code": "123456",
+            "fingerprint": "a" * 64,
+            "label": "Mobile",
+            "available": {
+                i: {
+                    "address": "G" + i * 55,
+                    "kind": "просмотр",
+                    "inbox": True,
+                    "backup": i != "3",
+                }
+                for i in ("1", "2", "3")
+            },
+        }
+
+    dp = router_app_context.dispatcher
+    dp.include_router(make_router(call))
+
+    async def feed(update):
+        await dp.feed_update(
+            router_bot, update, session=AsyncMock(), app_context=router_app_context
+        )
+
+    def buttons():
+        data = next(
+            r["data"] for r in reversed(mock_telegram) if "reply_markup" in r["data"]
+        )
+        return {
+            b["callback_data"].split(":")[-1]: b["text"]
+            for row in json.loads(data["reply_markup"])["inline_keyboard"]
+            for b in row
+        }
+
+    async def click(action):
+        await feed(
+            create_callback_update(123, f"wl:{rid}:{action}", len(mock_telegram) + 1)
+        )
+
+    await feed(create_message_update(123, "/linkwallet " + rid))
+    await click("all")
+    assert buttons()["copy.1"] == "☐ Копии"
+    assert "copy.3" not in buttons()
+    await click("copy.3")
+    assert "approve" in buttons()
+    await click("copy.1")
+    stale = next(k for k in buttons() if k.startswith("save."))
+    assert "approve" not in buttons()
+    await click("1")
+    assert "copy.1" not in buttons()
+    await click("1")
+    assert buttons()["copy.1"] == "☐ Копии"
+    await click("copy.2")
+    assert buttons()["copy.2"] == "☑ Копии"
+    await click(stale)
+    await click("approve")
+    assert not approvals
+    await click(next(k for k in buttons() if k.startswith(mode + ".")))
+    assert approvals == [(expected, ["1", "2", "3"], ["2"])]

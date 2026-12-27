@@ -60,6 +60,7 @@ def wallets(cur, owner, lock=False):
         str(i): {
             "address": a,
             "inbox": free == 0 and pin == 10,
+            "backup": free == 0 and pin == 10,
             "payment": free == 1 and pin == 0 and a == os.getenv("TESTNET_SIGNER"),
             "kind": "просмотр" if pin == 10 else "бесплатный" if free else "платный",
         }

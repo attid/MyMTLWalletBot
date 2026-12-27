@@ -171,7 +171,9 @@ def bot(body: Bot):
             live = wallets(cur, body.owner)
         if any(i not in live or r["available"].get(i) != live[i] for i in body.ids):
             raise HTTPException(403)
-        if any(i not in body.ids or not live[i]["inbox"] for i in body.backup_ids):
+        if len(set(body.backup_ids)) != len(body.backup_ids) or any(
+            i not in body.ids or not live[i].get("backup") for i in body.backup_ids
+        ):
             raise HTTPException(403)
         receive = body.action == "approve_inbox"
         if receive and not all(live[i]["inbox"] for i in body.ids):

@@ -2,8 +2,7 @@
 
 import secrets
 import ssl
-from collections.abc import Awaitable, Callable
-from typing import Any
+from typing import Any, Protocol
 
 import aiohttp
 from aiogram import F, Router, types
@@ -18,12 +17,32 @@ from infrastructure.utils.telegram_utils import (
     send_message,
 )
 
-Exchange = Callable[[str, int, str, list[str]], Awaitable[dict[str, Any]]]
+
+class Exchange(Protocol):
+    async def __call__(
+        self,
+        rid: str,
+        owner: int,
+        action: str,
+        ids: list[str],
+        /,
+        *,
+        backup_ids: list[str] | None = None,
+    ) -> dict[str, Any]: ...
 
 
-async def exchange(rid: str, owner: int, action: str, ids: list[str]) -> dict[str, Any]:
+async def exchange(
+    rid: str,
+    owner: int,
+    action: str,
+    ids: list[str],
+    *,
+    backup_ids: list[str] | None = None,
+) -> dict[str, Any]:
     path = "link"
     payload: dict[str, Any] = {"rid": rid, "owner": owner, "action": action, "ids": ids}
+    if backup_ids:
+        payload["backup_ids"] = backup_ids
     if action == "create_request":
         path = "inbox"
         payload = {
@@ -63,9 +82,33 @@ def make_router(call: Exchange = exchange) -> Router:
             info = await call(rid, user, "open", [])
             available = info["available"]
             selected.intersection_update(available)
+            eligible = {i for i in selected if available[i].get("backup")}
+            backups = set(data.get("link_backups", []))
+            token = data.get("link_backup_token")
+            if action.startswith(("save.", "both.")):
+                mode, supplied = action.split(".", 1)
+                if (
+                    not token
+                    or supplied != token
+                    or not backups
+                    or not backups <= eligible
+                ):
+                    return
+                action = "approve_inbox" if mode == "both" else "approve"
+            elif backups and action.startswith("approve"):
+                return
             if action in ("approve", "approve_payment", "approve_inbox", "deny"):
                 if action == "deny" or selected:
-                    await call(rid, user, action, sorted(selected))
+                    if backups and action != "deny":
+                        await call(
+                            rid,
+                            user,
+                            action,
+                            sorted(selected),
+                            backup_ids=sorted(backups),
+                        )
+                    else:
+                        await call(rid, user, action, sorted(selected))
                     await clear_state(state)
                     await send_message(
                         session,
@@ -80,28 +123,56 @@ def make_router(call: Exchange = exchange) -> Router:
                 selected = set(available)
             elif action in available:
                 selected.symmetric_difference_update([action])
-            await state.update_data(link_request=rid, link_selection=sorted(selected))
+            elif action.startswith("copy.") and action[5:] in eligible:
+                backups.symmetric_difference_update([action[5:]])
+            backups.intersection_update(eligible & selected)
+            token = secrets.token_urlsafe(9) if backups else None
+            await state.update_data(
+                link_request=rid,
+                link_selection=sorted(selected),
+                link_backups=sorted(backups),
+                link_backup_token=token,
+            )
 
             def button(label: str, value: str):
                 return types.InlineKeyboardButton(
                     text=label, callback_data=f"wl:{rid}:{value}"
                 )
 
-            buttons = [
-                [
+            buttons = []
+            for i, v in available.items():
+                row = [
                     button(
                         f"{'☑' if i in selected else '☐'} {v['kind']} {v['address'][:6]}…{v['address'][-6:]}",
                         i,
                     )
                 ]
-                for i, v in available.items()
-            ]
+                if i in selected and v.get("backup"):
+                    row.append(
+                        button(f"{'☑' if i in backups else '☐'} Копии", "copy." + i)
+                    )
+                buttons.append(row)
             buttons.append([button("Выбрать все", "all"), button("Отмена", "deny")])
             if selected:
-                buttons.append([button("Только просмотр", "approve")])
+                buttons.append(
+                    [
+                        button(f"Просмотр и копии ({len(backups)})", f"save.{token}")
+                        if backups
+                        else button("Только просмотр", "approve")
+                    ]
+                )
                 if all(available[i].get("inbox") for i in selected):
                     buttons.append(
-                        [button("Получать заявки на подпись в PWA", "approve_inbox")]
+                        [
+                            button(
+                                f"Заявки в PWA и копии ({len(backups)})",
+                                f"both.{token}",
+                            )
+                            if backups
+                            else button(
+                                "Получать заявки на подпись в PWA", "approve_inbox"
+                            )
+                        ]
                     )
                 if all(available[i].get("payment") for i in selected):
                     buttons.append(
@@ -110,7 +181,12 @@ def make_router(call: Exchange = exchange) -> Router:
             await send_message(
                 session,
                 user,
-                f"Testnet · Выберите кошельки\n{info['label']} · {info['fingerprint'][:12]}\nСверьте код {info['code']} на своём устройстве. Если запрос чужой, отмените.",
+                f"Testnet · Выберите кошельки\n{info['label']} · {info['fingerprint'][:12]}\nСверьте код {info['code']} на своём устройстве. Если запрос чужой, отмените."
+                + (
+                    "\n«Копии» разрешает устройству создавать и удалять зашифрованные копии этого адреса. Загрузку нужно подтвердить отдельно в PWA."
+                    if any(available[i].get("backup") for i in selected)
+                    else ""
+                ),
                 reply_markup=types.InlineKeyboardMarkup(inline_keyboard=buttons),
                 app_context=app_context,
             )

@@ -80,3 +80,29 @@ def test_payment_requires_explicit_eligible_grant(store, monkeypatch, permitted)
             link.bot(request)
         assert error.value.status_code == 403
         store.eval.assert_not_called()
+
+
+@pytest.mark.parametrize(
+    "ids,allowed",
+    [([], True), (["1"], True), (["2"], False), (["3"], False), (["1", "1"], False)],
+)
+def test_explicit_backup_subset(store, monkeypatch, ids, allowed):
+    record = json.loads(store.get.return_value)
+    record["available"] = {
+        "1": {"backup": True},
+        "2": {"backup": False},
+        "3": {"backup": True},
+    }
+    store.get.return_value = json.dumps(record)
+    monkeypatch.setattr(link, "wallets", lambda *_: record["available"])
+    request = link.Bot(
+        rid=RID, owner=3, action="approve", ids=["1", "2"], backup_ids=ids
+    )
+    if allowed:
+        link.bot(request)
+        assert json.loads(store.eval.call_args.args[-1])["backup_ids"] == ids
+    else:
+        with pytest.raises(HTTPException) as error:
+            link.bot(request)
+        assert error.value.status_code == 403
+        store.eval.assert_not_called()
