@@ -57,6 +57,59 @@
     raw = $state(""),
     signed = $state(""),
     status = $state("");
+  import Scan from "../lib/Scan.svelte";
+  import { parseUri, prepareUri, deliver, type RequestInfo } from "../lib/sep7";
+  let requestInfo = $state<RequestInfo>();
+  let acceptNetwork = $state(false),
+    requestedAmount = $state(""),
+    delivery = $state("");
+  const isUri = $derived(raw.trim().startsWith("web+stellar:"));
+  const hints = $derived.by(() => {
+    if (!isUri || screen !== "Подписать") return;
+    try {
+      return parseUri(raw.trim());
+    } catch {
+      return;
+    }
+  });
+  function clearRequest() {
+    acceptNetwork = false;
+    requestInfo = undefined;
+    requestedAmount = delivery = "";
+  }
+  async function reviewInput() {
+    if (!isUri) {
+      envelope = w.inspectXdr(raw, a);
+      return;
+    }
+    const version = selectionVersion,
+      input = raw;
+    const info = await prepareUri(
+      input.trim(),
+      a,
+      requestedAmount,
+      acceptNetwork,
+    );
+    if (
+      version === selectionVersion &&
+      input === raw &&
+      screen === "Подписать"
+    ) {
+      requestInfo = info;
+      envelope = info.view;
+    }
+  }
+  async function sendCallback() {
+    const current = requestInfo;
+    if (!current?.target || !signed || delivery) return;
+    delivery = "pending";
+    try {
+      await deliver(current, signed, a);
+      if (current === requestInfo) delivery = "ok";
+    } catch {
+      if (current === requestInfo) delivery = "unknown";
+    }
+  }
   let envelope = $state<ReturnType<typeof w.inspectXdr>>();
   let draft = $state<ReturnType<typeof w.review>>();
 
@@ -310,6 +363,7 @@
     }
   }
   function resetDraft() {
+    clearRequest();
     draft = envelope = undefined;
     signed = raw = "";
   }
@@ -363,12 +417,32 @@
   <button onclick={() => run(() => navigator.clipboard.writeText(signed))}>
     Копировать
   </button>
-  <button
-    disabled={!!pendingHash || !!inFlight}
-    onclick={() => sendOrCheck(true)}
-  >
-    Отправить в Testnet
-  </button>
+  {#if requestInfo?.target}
+    {#if delivery === "ok"}
+      <p role="status">Сервис подтвердил получение XDR.</p>
+      {#if requestInfo.back}
+        <a href={requestInfo.back} target="_blank" rel="noopener noreferrer">
+          Вернуться на {new URL(requestInfo.back).host}
+        </a>
+      {/if}
+    {:else if delivery === "unknown"}
+      <p role="alert">
+        Нет подтверждения от сервиса. Проверьте результат у получателя перед
+        повтором.
+      </p>
+    {:else}
+      <button disabled={!!delivery} onclick={() => run(sendCallback)}>
+        Отправить XDR на {new URL(requestInfo.target).host}
+      </button>
+    {/if}
+  {:else}
+    <button
+      disabled={!!pendingHash || !!inFlight}
+      onclick={() => sendOrCheck(true)}
+    >
+      Отправить в Testnet
+    </button>
+  {/if}
 {/snippet}
 
 {#snippet identity(label: string, id: string)}
@@ -873,7 +947,7 @@
         </section>
       {:else if (ready || canPay) && screen === "Подписать"}
         <section>
-          <h2>{signed ? "Подпись добавлена" : "Подписать XDR"}</h2>
+          <h2>{signed ? "Подпись добавлена" : "Подписать XDR или SEP-7"}</h2>
           <p>Подписант · {remote ? "Сервер" : "На устройстве"}</p>
           <code>{a}</code>
           {#if !envelope}
@@ -881,25 +955,62 @@
               Транзакция Testnet
               <textarea
                 aria-label="XDR"
-                placeholder="Вставьте XDR для подписи"
+                placeholder="Вставьте XDR или web+stellar:…"
+                oninput={() => {
+                  clearRequest();
+                  status = "";
+                }}
                 bind:value={raw}
                 spellcheck="false"></textarea>
             </label>
+            <Scan
+              receive={(value) => {
+                if (!busy) {
+                  clearRequest();
+                  raw = value;
+                  status = "";
+                }
+              }}
+            />
+            {#if hints?.needsAmount}<label>
+                Сумма перевода<input
+                  inputmode="decimal"
+                  bind:value={requestedAmount}
+                />
+              </label>{/if}
+            {#if hints?.missingNetwork}<label>
+                <input type="checkbox" bind:checked={acceptNetwork} /> Сеть не указана.
+                Использовать Testnet
+              </label>{/if}
             <p>
               {remote
                 ? "Сервер принимает одиночный платёж."
                 : "Можно добавить подпись к уже подписанной транзакции."}
             </p>
-            <button
-              disabled={!raw.trim()}
-              onclick={() =>
-                run(() => {
-                  envelope = w.inspectXdr(raw, a);
-                })}
-            >
-              Проверить XDR
+            <button disabled={!raw.trim()} onclick={() => run(reviewInput)}>
+              {isUri ? "Проверить SEP-7" : "Проверить XDR"}
             </button>
           {:else}
+            {#if requestInfo}
+              <p>
+                {requestInfo.domain
+                  ? "Подпись запроса проверена · " + requestInfo.domain
+                  : "Источник SEP-7 не подтверждён"}
+              </p>
+              {#if requestInfo.replaced}<p>
+                  Источник и номер транзакции заменены для выбранного кошелька.
+                </p>{/if}
+              {#if requestInfo.target}
+                <p>
+                  Сервис получит подписанный XDR и сможет отправить его в сеть.
+                </p>
+                <code>
+                  {new URL(requestInfo.target).origin}{new URL(
+                    requestInfo.target,
+                  ).pathname}
+                </code>
+              {/if}
+            {/if}
             <p>Источник транзакции</p>
             <code>{envelope.source}</code>
             {#if envelope.source !== a}<p>
@@ -1339,6 +1450,11 @@
   footer {
     text-align: center;
     margin: 24px 0;
+  }
+  input[type="checkbox"] {
+    width: auto;
+    vertical-align: middle;
+    margin-right: 6px;
   }
   label {
     display: block;
