@@ -210,7 +210,7 @@ def install(app, store):
                 from wallet_device_access g join mymtlwalletbot w on w.id=g.wallet_id
                 left join wallet_backup_access b on b.device_id=g.device_id and b.wallet_id=g.wallet_id
                 where g.device_id=? and w.user_id=? and w.need_delete=0
-                and w.public_key=g.address_snapshot and g.permission in ('view','payment','inbox') order by w.id""",
+                and w.public_key=g.address_snapshot and g.permission in ('view','payment','inbox','pay_swap') order by w.id""",
                 (device, owner),
             )
             items = [
@@ -291,7 +291,7 @@ def device_view(cur, owner, current):
       join mymtlwalletbot w on w.id=g.wallet_id and w.user_id=d.owner_id
       left join wallet_backup_access b on b.device_id=g.device_id and b.wallet_id=g.wallet_id
       where d.owner_id=? and d.network='testnet' and d.revoked_at is null and w.need_delete=0
-      and g.address_snapshot=w.public_key and g.permission in ('view','inbox','payment') order by g.wallet_id""",
+      and g.address_snapshot=w.public_key and g.permission in ('view','inbox','payment','pay_swap') order by g.wallet_id""",
         (owner,),
     )
     rows = cur.fetchall()
@@ -311,8 +311,15 @@ def device_view(cur, owner, current):
 
 def capabilities(a, free, pin, permission, backup):
     result = ["view"]
-    if permission == "payment" and free == 1 and pin == 0 and a in signer_addresses():
+    if (
+        permission in ("payment", "pay_swap")
+        and free == 1
+        and pin == 0
+        and a in signer_addresses()
+    ):
         result.append("payment")
+        if permission == "pay_swap":
+            result.append("swap")
     if pin == 10 and free == 0:
         if permission == "inbox":
             result.append("inbox")

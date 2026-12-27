@@ -16,6 +16,7 @@ from tests.conftest import (
         ("7", "approve"),
         ("8", "approve"),
         ("8", "approve_payment"),
+        ("8", "approve_swap"),
         ("9", "approve_inbox"),
     ],
 )
@@ -55,6 +56,7 @@ async def test_private_selection(
         if "reply_markup" in r["data"]
     )
     assert ("approve_payment" in markup) == (selected == "8")
+    assert ("approve_swap" in markup) == (selected == "8")
     assert ("approve_inbox" in markup) == (selected == "9")
     await feed(create_callback_update(123, "wl:" + rid + ":" + action, 3))
     assert events[-1] == (rid, 123, action, [selected])

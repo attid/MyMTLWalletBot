@@ -168,3 +168,35 @@ def test_shared_policy_checks_non_payment_before_endpoint_format():
         payments.canonical(builder.build().to_xdr(), (SOURCE,))
     assert error.value.status_code == 422
     assert error.value.detail == "free_policy"
+
+
+@pytest.mark.parametrize("receive", [True, False])
+@pytest.mark.parametrize("case", ["ok", "foreign", "native", "override", "same", "fee"])
+def test_swap_contract(receive, case):
+    builder = TransactionBuilder(
+        Account(SOURCE, 7), payments.NETWORK, 200 if case == "fee" else 100
+    )
+    builder.add_time_bounds(0, int(time.time()) + 100)
+    add = (
+        builder.append_path_payment_strict_receive_op
+        if receive
+        else builder.append_path_payment_strict_send_op
+    )
+    add(
+        TO if case == "foreign" else SOURCE,
+        Asset.native() if case == "native" else TOKEN,
+        "1",
+        TOKEN if case in ("same", "native") else Asset.native(),
+        "0.4",
+        [],
+        source=TO if case == "override" else None,
+    )
+    raw = builder.build().to_xdr()
+    if case == "ok":
+        assert payments.canonical(raw, (SOURCE,)).to_xdr() == raw
+    else:
+        with pytest.raises(HTTPException) as error:
+            payments.canonical(raw, (SOURCE,))
+        assert error.value.status_code == 422
+        if case == "native":
+            assert error.value.detail == "free_policy"

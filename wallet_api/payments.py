@@ -1,4 +1,4 @@
-"""Single canonical Testnet Payment. Only the device listener mounts the demo key."""
+"""Single canonical Testnet payment or self-swap. Only the device listener mounts the demo key."""
 
 import base64
 import hashlib
@@ -21,7 +21,11 @@ from stellar_sdk import (
     TransactionBuilder,
 )
 from stellar_sdk.exceptions import SdkError
-from stellar_sdk.operation import Payment
+from stellar_sdk.operation import (
+    PathPaymentStrictReceive,
+    PathPaymentStrictSend,
+    Payment,
+)
 from stellar_xdr import FreeWalletPolicyError, check_xdr
 from xdrlib3 import Error as XDRError
 
@@ -54,19 +58,49 @@ def canonical(raw, sources):
         source = tx.source.account_id
         (op,) = tx.operations
         end = tx.preconditions.time_bounds.max_time
-        if (
-            not isinstance(op, Payment)
-            or source not in sources
-            or op.asset.issuer == source
-            or Decimal(op.amount) <= 0
-            or op.destination.account_id == source
-            or not time.time() < end <= time.time() + 300
-        ):
+        if source not in sources or not time.time() < end <= time.time() + 300:
             raise ValueError
         builder = TransactionBuilder(Account(source, tx.sequence - 1), NETWORK, 100)
-        builder.add_time_bounds(0, end).append_payment_op(
-            op.destination.account_id, op.asset, op.amount
-        )
+        builder.add_time_bounds(0, end)
+        if isinstance(op, Payment):
+            if (
+                op.asset.issuer == source
+                or Decimal(op.amount) <= 0
+                or op.destination.account_id == source
+            ):
+                raise ValueError
+            builder.append_payment_op(op.destination.account_id, op.asset, op.amount)
+        elif isinstance(op, (PathPaymentStrictSend, PathPaymentStrictReceive)):
+            if (
+                op.destination.account_id != source
+                or op.send_asset == op.dest_asset
+                or source in (op.send_asset.issuer, op.dest_asset.issuer)
+            ):
+                raise ValueError
+            if isinstance(op, PathPaymentStrictSend):
+                if min(Decimal(op.send_amount), Decimal(op.dest_min)) <= 0:
+                    raise ValueError
+                builder.append_path_payment_strict_send_op(
+                    source,
+                    op.send_asset,
+                    op.send_amount,
+                    op.dest_asset,
+                    op.dest_min,
+                    op.path,
+                )
+            else:
+                if min(Decimal(op.send_max), Decimal(op.dest_amount)) <= 0:
+                    raise ValueError
+                builder.append_path_payment_strict_receive_op(
+                    source,
+                    op.send_asset,
+                    op.send_max,
+                    op.dest_asset,
+                    op.dest_amount,
+                    op.path,
+                )
+        else:
+            raise TypeError
         if isinstance(tx.memo, TextMemo):
             text = tx.memo.memo_text.decode()
             if not text or any(
@@ -108,13 +142,22 @@ def check_ledger(envelope, source):
             or int(account["sequence"]) + 1 != tx.sequence
         ):
             raise HTTPException(409)
+        if isinstance(op, Payment):
+            asset, amount = op.asset, op.amount
+        else:
+            asset = op.send_asset
+            amount = (
+                op.send_max
+                if isinstance(op, PathPaymentStrictReceive)
+                else op.send_amount
+            )
         for line in account["balances"]:
             if (
-                line.get("asset_code") == op.asset.code
-                and line.get("asset_issuer") == op.asset.issuer
+                line.get("asset_code") == asset.code
+                and line.get("asset_issuer") == asset.issuer
                 and line["is_authorized"] is True
                 and Decimal(line["balance"]) - Decimal(line["selling_liabilities"])
-                >= Decimal(op.amount)
+                >= Decimal(amount)
             ):
                 return
     except (httpx.HTTPError, KeyError, ValueError, TypeError):
@@ -122,16 +165,16 @@ def check_ledger(envelope, source):
     raise HTTPException(403)
 
 
-def access(cur, device, owner, source, grant):
+def access(cur, device, owner, source, grant, *, swap=False):
     cur.execute(
         """select w.id,g.grant_version from wallet_device_access g
         join mymtlwalletbot w on w.id=g.wallet_id
         where g.device_id=? and w.user_id=? and w.public_key=? and w.need_delete=0
-        and w.free_wallet=1 and w.use_pin=0 and g.permission='payment'
+        and w.free_wallet=1 and w.use_pin=0 and g.permission in ('pay_swap',?)
         and (select count(*) from mymtlwalletbot f where f.user_id=w.user_id
              and f.free_wallet=1 and f.need_delete=0) <= ?
         and g.address_snapshot=w.public_key""",
-        (device, owner, source, FREE_WALLET_LIMIT),
+        (device, owner, source, "pay_swap" if swap else "payment", FREE_WALLET_LIMIT),
     )
     for wallet, version in cur.fetchall():
         if hashlib.sha256(f"{device}:{wallet}:{source}".encode()).hexdigest() == grant:
@@ -179,7 +222,14 @@ def install_payments(app, store, sources, session, authorize):
                 cur, request, "prepare", "." + body.grantId + "." + digest
             )
             limit(owner, "prepare")
-            version = access(cur, device, owner, source, body.grantId)
+            version = access(
+                cur,
+                device,
+                owner,
+                source,
+                body.grantId,
+                swap=not isinstance(tx.transaction.operations[0], Payment),
+            )
             cid = identity(cur, device)[3]
         check_ledger(tx, source)
         rid = secrets.token_urlsafe(24)
@@ -229,7 +279,15 @@ def install_payments(app, store, sources, session, authorize):
             )
             if (
                 not cur.fetchone()
-                or access(cur, device, owner, source, grant) != version
+                or access(
+                    cur,
+                    device,
+                    owner,
+                    source,
+                    grant,
+                    swap=not isinstance(tx.transaction.operations[0], Payment),
+                )
+                != version
             ):
                 raise HTTPException(403)
             challenge = item["challenge"]

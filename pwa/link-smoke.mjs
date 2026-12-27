@@ -133,7 +133,8 @@ const bot = (rid, index = 0, requests = undefined) =>
   ).trim();
 /** @type {(() => Promise<void>) | undefined} */
 let revokeDesktop;
-const multi = process.env.MTL_MULTI_PAYMENT === "1";
+const swapping = process.env.MTL_DEMO_SWAP === "1";
+const multi = swapping || process.env.MTL_MULTI_PAYMENT === "1";
 const signers = process.env.TESTNET_SIGNER?.split(",") ?? [];
 if (multi) {
   assert(process.env.MTL_TEST_A);
@@ -218,7 +219,12 @@ try {
     if (multi) {
       const ids = [String(owner + index), String(owner + index + 1)];
       assert.equal(bot(rid, index, [{ rid, owner, action: "open" }]), "200");
-      const approve = { rid, owner, action: "approve_payment", ids };
+      const approve = {
+        rid,
+        owner,
+        action: swapping && index ? "approve_swap" : "approve_payment",
+        ids,
+      };
       if (!index) {
         sql(
           `insert into mymtlwalletbot(id,user_id,public_key,free_wallet,use_pin) values(${owner + 3},${owner},'${Keypair.random().publicKey()}',1,0);commit;`,
@@ -243,7 +249,12 @@ try {
           expected,
         );
         for (const w of wallets) {
-          assert.deepEqual(w.capabilities, ["view", "payment"]);
+          assert.deepEqual(
+            w.capabilities,
+            swapping && index
+              ? ["view", "payment", "swap"]
+              : ["view", "payment"],
+          );
           assert.deepEqual(Object.keys(w).sort(), [
             "address",
             "capabilities",
@@ -265,6 +276,116 @@ try {
       }
       for (const w of index ? wallets : wallets.slice(0, 1)) {
         await page.getByLabel("Аккаунт").selectOption(w.grantId);
+        if (swapping) {
+          if (!index) {
+            assert.equal(
+              await page
+                .getByRole("button", { name: "Обмен", exact: true })
+                .count(),
+              0,
+            );
+            const ungranted = new TransactionBuilder(
+              new Account(w.address, "1"),
+              {
+                fee: "100",
+                networkPassphrase: Networks.TESTNET,
+                timebounds: {
+                  minTime: 0,
+                  maxTime: Math.floor(Date.now() / 1000) + 180,
+                },
+              },
+            )
+              .addOperation(
+                Operation.pathPaymentStrictSend({
+                  destination: w.address,
+                  sendAsset: new Asset("DEMO", addresses[0]),
+                  sendAmount: "0.25",
+                  destAsset: Asset.native(),
+                  destMin: "0.1",
+                  path: [],
+                }),
+              )
+              .build();
+            await click("Подписать");
+            await page
+              .getByLabel("XDR", { exact: true })
+              .fill(ungranted.toXDR());
+            await click("Проверить XDR");
+            const denied = page.waitForResponse((r) =>
+              r.url().endsWith("/sign/prepare"),
+            );
+            await click("Подтвердить с Passkey");
+            assert.equal((await denied).status(), 403);
+            console.log("Payment-only grant denied swap");
+            await click("Кошельки");
+            continue;
+          }
+          const receive = w.address === signers[2];
+          await click("Обмен");
+          const sell = page.getByLabel("Отдаю");
+          await sell.selectOption("DEMO:" + addresses[0]);
+          assert.equal(await sell.locator('option[value="native"]').count(), 0);
+          await page.getByLabel("Получаю").selectOption("native");
+          if (receive)
+            await page
+              .getByLabel("Фиксирую")
+              .selectOption({ label: "Сумму покупки" });
+          await page.getByLabel("Сумма обмена").fill(receive ? "0.1" : "0.25");
+          if (process.env.MTL_SHOTS)
+            await page.screenshot({
+              path: process.env.MTL_SHOTS + "/swap-" + receive + ".png",
+              fullPage: true,
+            });
+          await click("Рассчитать обмен");
+          await page.getByText("Проверьте обмен").waitFor();
+          if (process.env.MTL_SHOTS)
+            await page.screenshot({
+              path: process.env.MTL_SHOTS + "/swap-review-" + receive + ".png",
+              fullPage: true,
+            });
+          const prepared = page.waitForResponse((r) =>
+            r.url().endsWith("/sign/prepare"),
+          );
+          await click("Подтвердить с Passkey");
+          assert.equal((await prepared).status(), 200);
+          await page.getByText("Подпись добавлена").waitFor();
+          const tx = new Transaction(
+            await page.getByLabel("Подписанный XDR").inputValue(),
+            Networks.TESTNET,
+          );
+          const op = tx.operations[0];
+          assert.equal(tx.source, w.address);
+          assert(
+            op.type === "pathPaymentStrictReceive" ||
+              op.type === "pathPaymentStrictSend",
+          );
+          assert.equal(op.destination, w.address);
+          assert.equal(op.sendAsset.toString(), "DEMO:" + addresses[0]);
+          assert(op.destAsset.isNative());
+          if (op.type === "pathPaymentStrictReceive") {
+            assert(receive);
+            assert.equal(op.destAmount, "0.1000000");
+            assert(BigInt(op.sendMax.replace(".", "")) <= 2020000n);
+          } else {
+            assert(!receive);
+            assert.equal(op.sendAmount, "0.2500000");
+            assert(BigInt(op.destMin.replace(".", "")) >= 1237500n);
+          }
+          assert(
+            Keypair.fromPublicKey(w.address).verify(
+              tx.hash(),
+              tx.signatures[0].signature,
+            ),
+          );
+          const hash = Buffer.from(tx.hash()).toString("hex");
+          console.log("Submitting", op.type, hash);
+          await click("Отправить в Testnet");
+          await page
+            .getByText("Подтверждено · " + hash, { exact: true })
+            .waitFor();
+          console.log("Confirmed", hash);
+          continue;
+        }
         await click("Обновить баланс");
         await page.getByText("Активы", { exact: true }).waitFor();
         await click("Перевод");
@@ -1071,9 +1192,11 @@ try {
     await context.close();
   }
   console.log(
-    multi
-      ? "Testnet multi-payment OK"
-      : "Testnet: two devices, independent read grants, Passkey, session restore, logout, replay and revocation checks OK",
+    swapping
+      ? "Testnet swaps OK"
+      : multi
+        ? "Testnet multi-payment OK"
+        : "Testnet: two devices, independent read grants, Passkey, session restore, logout, replay and revocation checks OK",
   );
 } finally {
   await browser.close();

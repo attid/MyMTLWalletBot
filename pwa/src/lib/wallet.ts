@@ -1,3 +1,4 @@
+import { swap } from "./swap";
 import { inspectXdr, cosign, externalHash } from "./external";
 import { pack } from "./container";
 import {
@@ -222,6 +223,7 @@ export function wallet() {
     history,
     balance,
     build,
+    swap,
     PaymentError,
     assets: (a: string): Awaited<ReturnType<typeof balance>>["assets"] =>
       JSON.parse(localStorage.getItem("assets/" + a) || "[]"),

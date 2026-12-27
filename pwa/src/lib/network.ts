@@ -41,7 +41,7 @@ export async function paymentOutcome(
     return "unknown";
   }
 }
-async function request(path: string) {
+export async function request(path: string) {
   const r = await fetch(horizon + path, {
     credentials: "omit",
     redirect: "error",

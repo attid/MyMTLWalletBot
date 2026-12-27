@@ -129,7 +129,7 @@ def commit_grants(rid, device, record, cred):
                     device,
                     int(i),
                     v["address"],
-                    "payment"
+                    ("pay_swap" if record.get("swap") else "payment")
                     if record.get("payment") and v["payment"]
                     else "inbox"
                     if record.get("inbox") and v["inbox"]
@@ -161,7 +161,7 @@ def manage_locked(cur, owner, action, device, ids):
     cur.execute(
         """select d.device_id,d.label,d.thumbprint,g.wallet_id,g.address_snapshot
        from wallet_devices d left join wallet_device_access g on
-       d.device_id=g.device_id and g.permission in ('view','payment','inbox')
+       d.device_id=g.device_id and g.permission in ('view','payment','inbox','pay_swap')
        where d.owner_id=? and d.network='testnet' and d.revoked_at is null
        order by d.device_id,g.wallet_id""",
         (owner,),
@@ -199,7 +199,7 @@ def manage_locked(cur, owner, action, device, ids):
             )
             cur.execute(
                 """update wallet_device_access set permission='revoked',
-                grant_version=grant_version+1 where device_id=? and permission in ('view','payment','inbox')""",
+                grant_version=grant_version+1 where device_id=? and permission in ('view','payment','inbox','pay_swap')""",
                 (key,),
             )
     # Invalidate pending approvals in the same transaction as the revocation.

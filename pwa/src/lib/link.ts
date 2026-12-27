@@ -143,9 +143,13 @@ export async function api(
         "Сервер отклонил операцию по правилам бесплатного кошелька.",
       );
     throw new PaymentError(
-      "Сервер не принял XDR. Проверьте формат платежа и срок действия.",
+      "Сервер не принял XDR. Проверьте формат операции и срок действия.",
     );
   }
+  if (response.status === 403 && path === "sign/prepare")
+    throw new PaymentError(
+      "Сервер отказал в подписи. Проверьте права устройства и доступный баланс.",
+    );
   if (!response.ok) throw Error(String(response.status));
   return response.json();
 }
@@ -308,7 +312,8 @@ export async function serverSign(grant: Grant, raw: string) {
       signed.signatures.length === 1 &&
       key.verify(tx.hash(), signed.signatures[0].signature),
   );
-  review(raw, grant.address);
+  check(tx.source === grant.address);
+  if (tx.operations[0]?.type === "payment") review(raw, grant.address);
   return signed.toXDR();
 }
 

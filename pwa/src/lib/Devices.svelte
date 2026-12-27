@@ -9,6 +9,7 @@
     view: "Просмотр",
     inbox: "Заявки",
     payment: "Переводы",
+    swap: "Обмен",
     backup: "Копии",
   };
   function choose(

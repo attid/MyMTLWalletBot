@@ -56,6 +56,7 @@ class Bot(Request):
         "open",
         "approve",
         "approve_payment",
+        "approve_swap",
         "approve_inbox",
         "cancel_request",
         "request_status",
@@ -179,11 +180,12 @@ def bot(body: Bot):
         receive = body.action == "approve_inbox"
         if receive and not all(live[i]["inbox"] for i in body.ids):
             raise HTTPException(403)
-        payment = body.action == "approve_payment"
+        payment = body.action in ("approve_payment", "approve_swap")
         if payment and not all(live[i]["payment"] for i in body.ids):
             raise HTTPException(403)
         r.update(
             payment=payment,
+            swap=body.action == "approve_swap",
             backup_ids=body.backup_ids,
             manage_devices=body.manage_devices,
             inbox=receive,

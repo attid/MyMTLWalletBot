@@ -133,6 +133,47 @@
     assets = w.assets(a);
   }
 
+  import type { SwapQuote } from "../lib/swap";
+  let canSwap = $derived(
+    ready || !!(canPay && remote?.capabilities.includes("swap")),
+  );
+  let swapQuote = $state<SwapQuote>();
+  let sell = $state(""),
+    buy = $state(""),
+    swapAmount = $state(""),
+    slippage = $state("1"),
+    receive = $state(false);
+  const swapAssets = $derived(assets.filter((x) => x.transfer));
+  const sellAssets = $derived(swapAssets.filter((x) => !remote || x.issuer));
+  async function openSwap() {
+    const version = selectionVersion;
+    await refresh();
+    if (version !== selectionVersion || !canSwap) return;
+    sell =
+      sellAssets.find((x) => x.value && x.value !== "0.0000000")?.id ??
+      sellAssets[0]?.id ??
+      "";
+    buy = swapAssets.find((x) => x.id !== sell)?.id ?? "";
+    swapAmount = "";
+    receive = false;
+    slippage = "1";
+    navigate("Обмен");
+  }
+  async function calculateSwap() {
+    const version = selectionVersion;
+    const quote = await w.swap(a, {
+      sell,
+      buy,
+      amount: swapAmount.trim().replace(",", "."),
+      slippage: slippage.trim().replace(",", "."),
+      receive,
+    });
+    if (version !== selectionVersion || screen !== "Обмен" || !canSwap) return;
+    const reviewed = w.inspectXdr(quote.raw, a);
+    navigate("Подписать");
+    envelope = reviewed;
+    swapQuote = quote;
+  }
   let seconds = $state(120),
     verified = $state<string | null>(null),
     checking = $state(false),
@@ -364,6 +405,7 @@
   }
   function resetDraft() {
     clearRequest();
+    swapQuote = undefined;
     draft = envelope = undefined;
     signed = raw = "";
   }
@@ -474,7 +516,9 @@
               active:
                 screen === item ||
                 (item === "Кошельки" &&
-                  ["Получить", "Перевод", "Подписать"].includes(screen)),
+                  ["Получить", "Перевод", "Подписать", "Обмен"].includes(
+                    screen,
+                  )),
             }}
             onclick={() => navigate(item)}
           >
@@ -746,6 +790,9 @@
               >
                 Перевод
               </button>
+              {#if canSwap}<button onclick={() => run(openSwap)}>
+                  Обмен
+                </button>{/if}
               <button onclick={() => navigate("Подписать")}>
                 Подписать
               </button>{/if}
@@ -945,9 +992,102 @@
               }}
             />{/if}
         </section>
+      {:else if canSwap && screen === "Обмен"}
+        <section>
+          <h2>Обмен</h2>
+          {#if !sellAssets.length || swapAssets.length < 2}
+            <p>
+              Для обмена нужны два доступных актива. Проверьте баланс и линии
+              доверия.
+            </p>
+            <button onclick={() => run(openSwap)}>Обновить баланс</button>
+          {:else}
+            <label>
+              Отдаю
+              <select
+                bind:value={sell}
+                onchange={(e) => {
+                  if (e.currentTarget.value === buy)
+                    buy = swapAssets.find((x) => x.id !== buy)?.id ?? "";
+                }}
+              >
+                {#each sellAssets as item}<option value={item.id}>
+                    {item.code} · {item.value}
+                  </option>{/each}
+              </select>
+            </label>
+            {#if sell !== "native"}<code>
+                Эмитент · {sell.split(":")[1]}
+              </code>{/if}
+            {#if sellAssets.some((x) => x.id === buy)}
+              <button
+                class="secondary"
+                onclick={() => {
+                  [sell, buy] = [buy, sell];
+                  swapAmount = "";
+                }}
+              >
+                Поменять местами
+              </button>
+            {/if}
+            <label>
+              Получаю
+              <select bind:value={buy}>
+                {#each swapAssets.filter((x) => x.id !== sell) as item}<option
+                    value={item.id}
+                  >
+                    {item.code} · {item.value}
+                  </option>{/each}
+              </select>
+            </label>
+            {#if buy !== "native"}<code>
+                Эмитент · {buy.split(":")[1]}
+              </code>{/if}
+            <label>
+              Фиксирую
+              <select bind:value={receive}>
+                <option value={false}>Сумму продажи</option>
+                <option value={true}>Сумму покупки</option>
+              </select>
+            </label>
+            <label>
+              {receive ? "Получить" : "Отдать"} · {swapAssets.find(
+                (x) => x.id === (receive ? buy : sell),
+              )?.code}
+              <input
+                aria-label="Сумма обмена"
+                placeholder="0.0000000"
+                inputmode="decimal"
+                bind:value={swapAmount}
+              />
+            </label>
+            <label>
+              Проскальзывание, %<input
+                inputmode="decimal"
+                bind:value={slippage}
+              />
+            </label>
+            <p>
+              {receive ? "Максимальный расход" : "Минимальное получение"} будет указан
+              до подписи. Открытые ордера сохраняются.
+            </p>
+            <button
+              disabled={!swapAmount.trim()}
+              onclick={() => run(calculateSwap)}
+            >
+              Рассчитать обмен
+            </button>
+          {/if}
+        </section>
       {:else if (ready || canPay) && screen === "Подписать"}
         <section>
-          <h2>{signed ? "Подпись добавлена" : "Подписать XDR или SEP-7"}</h2>
+          <h2>
+            {signed
+              ? "Подпись добавлена"
+              : swapQuote
+                ? "Проверьте обмен"
+                : "Подписать XDR или SEP-7"}
+          </h2>
           <p>Подписант · {remote ? "Сервер" : "На устройстве"}</p>
           <code>{a}</code>
           {#if !envelope}
@@ -984,7 +1124,9 @@
               </label>{/if}
             <p>
               {remote
-                ? "Сервер принимает одиночный платёж."
+                ? canSwap
+                  ? "Сервер принимает один платёж или обмен на свой адрес."
+                  : "Сервер принимает одиночный платёж."
                 : "Можно добавить подпись к уже подписанной транзакции."}
             </p>
             <button disabled={!raw.trim()} onclick={() => run(reviewInput)}>
@@ -1010,6 +1152,24 @@
                   ).pathname}
                 </code>
               {/if}
+            {/if}
+            {#if swapQuote}
+              <h3>
+                {swapQuote.sent}
+                {swapQuote.from} → {swapQuote.received}
+                {swapQuote.to}
+              </h3>
+              <p>
+                1 {swapQuote.from}
+                {swapQuote.rate}
+                {swapQuote.to} · проскальзывание {swapQuote.slippage}%
+              </p>
+              <p>{swapQuote.limit}</p>
+              <p>
+                {swapQuote.direct
+                  ? "Прямой обмен"
+                  : "Через промежуточные активы"}
+              </p>
             {/if}
             <p>Источник транзакции</p>
             <code>{envelope.source}</code>
@@ -1056,11 +1216,12 @@
             {/if}
             <button
               onclick={() => {
-                resetDraft();
+                if (swapQuote) navigate("Обмен");
+                else resetDraft();
                 status = "";
               }}
             >
-              Новый XDR
+              {swapQuote ? "К параметрам обмена" : "Новый XDR"}
             </button>
           {/if}
         </section>

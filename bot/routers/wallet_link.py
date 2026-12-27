@@ -90,7 +90,7 @@ def make_router(call: Exchange = exchange) -> Router:
             backups = set(data.get("link_backups", []))
             management = bool(data.get("link_management"))
             token = data.get("link_backup_token")
-            if action.startswith(("save.", "both.", "pay.")):
+            if action.startswith(("save.", "both.", "pay.", "swap.")):
                 mode, supplied = action.split(".", 1)
                 if (
                     not token
@@ -103,10 +103,17 @@ def make_router(call: Exchange = exchange) -> Router:
                     "save": "approve",
                     "both": "approve_inbox",
                     "pay": "approve_payment",
+                    "swap": "approve_swap",
                 }[mode]
             elif (backups or management) and action.startswith("approve"):
                 return
-            if action in ("approve", "approve_payment", "approve_inbox", "deny"):
+            if action in (
+                "approve",
+                "approve_payment",
+                "approve_swap",
+                "approve_inbox",
+                "deny",
+            ):
                 if action == "deny" or selected:
                     if management and action != "deny":
                         await call(
@@ -214,6 +221,14 @@ def make_router(call: Exchange = exchange) -> Router:
                                 if token
                                 else "Разрешить переводы с Passkey",
                                 f"pay.{token}" if token else "approve_payment",
+                            )
+                        ]
+                    )
+                    buttons.append(
+                        [
+                            button(
+                                "Переводы и обмен с Passkey" + suffix,
+                                f"swap.{token}" if token else "approve_swap",
                             )
                         ]
                     )
