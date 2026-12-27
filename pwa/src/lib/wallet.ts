@@ -1,3 +1,4 @@
+import { inspectXdr, cosign, externalHash } from "./external";
 import { pack } from "./container";
 import {
   address,
@@ -200,8 +201,10 @@ export function wallet() {
     },
     review,
     pending,
-    beginSubmission(a: string, tx: string) {
-      const hash = signedHash(tx, a);
+    inspectXdr,
+    cosign: (a: string, raw: string) => cosign(raw, current(a)),
+    beginSubmission(a: string, tx: string, original?: string) {
+      const hash = original ? externalHash(tx, a, original) : signedHash(tx, a);
       const slot = pendingPrefix + a;
       if (pending(a))
         throw new PaymentError("Сначала проверьте предыдущий платёж.");

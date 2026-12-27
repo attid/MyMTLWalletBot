@@ -57,6 +57,7 @@
     raw = $state(""),
     signed = $state(""),
     status = $state("");
+  let envelope = $state<ReturnType<typeof w.inspectXdr>>();
   let draft = $state<ReturnType<typeof w.review>>();
 
   let assets = $state<ReturnType<typeof w.assets>>([]),
@@ -137,6 +138,7 @@
     status = password = secret = recovery = "";
     checking = false;
     files = undefined;
+    if (screen === "Подписать" || next === "Подписать") resetDraft();
     screen = next;
   }
   function lock() {
@@ -269,7 +271,7 @@
     dismiss = false;
     try {
       const request = send
-        ? w.beginSubmission(source, signed)
+        ? w.beginSubmission(source, signed, envelope?.raw)
         : { hash: pendingHash, response: w.checkPayment(pendingHash) };
       if (send) {
         pendingHash = request.hash;
@@ -308,7 +310,7 @@
     }
   }
   function resetDraft() {
-    draft = undefined;
+    draft = envelope = undefined;
     signed = raw = "";
   }
   const attaching = $derived(screen === "Добавить ключ");
@@ -356,6 +358,19 @@
   }
 </script>
 
+{#snippet signedActions()}
+  <textarea aria-label="Подписанный XDR" readonly value={signed}></textarea>
+  <button onclick={() => run(() => navigator.clipboard.writeText(signed))}>
+    Копировать
+  </button>
+  <button
+    disabled={!!pendingHash || !!inFlight}
+    onclick={() => sendOrCheck(true)}
+  >
+    Отправить в Testnet
+  </button>
+{/snippet}
+
 {#snippet identity(label: string, id: string)}
   <details><summary>{label} · {short(id)}</summary><code>{id}</code></details>
 {/snippet}
@@ -385,7 +400,7 @@
               active:
                 screen === item ||
                 (item === "Кошельки" &&
-                  ["Получить", "Перевод"].includes(screen)),
+                  ["Получить", "Перевод", "Подписать"].includes(screen)),
             }}
             onclick={() => navigate(item)}
           >
@@ -656,6 +671,9 @@
                 }}
               >
                 Перевод
+              </button>
+              <button onclick={() => navigate("Подписать")}>
+                Подписать
               </button>{/if}
           </div>
         </article>
@@ -853,6 +871,88 @@
               }}
             />{/if}
         </section>
+      {:else if (ready || canPay) && screen === "Подписать"}
+        <section>
+          <h2>{signed ? "Подпись добавлена" : "Подписать XDR"}</h2>
+          <p>Подписант · {remote ? "Сервер" : "На устройстве"}</p>
+          <code>{a}</code>
+          {#if !envelope}
+            <label>
+              Транзакция Testnet
+              <textarea
+                aria-label="XDR"
+                placeholder="Вставьте XDR для подписи"
+                bind:value={raw}
+                spellcheck="false"></textarea>
+            </label>
+            <p>
+              {remote
+                ? "Сервер принимает одиночный платёж."
+                : "Можно добавить подпись к уже подписанной транзакции."}
+            </p>
+            <button
+              disabled={!raw.trim()}
+              onclick={() =>
+                run(() => {
+                  envelope = w.inspectXdr(raw, a);
+                })}
+            >
+              Проверить XDR
+            </button>
+          {:else}
+            <p>Источник транзакции</p>
+            <code>{envelope.source}</code>
+            {#if envelope.source !== a}<p>
+                Источник отличается от подписанта. Проверьте, чьи средства
+                расходует каждая операция.
+              </p>{/if}
+            <p>Комиссия до {envelope.fee} stroop</p>
+            <p>Номер транзакции · {envelope.sequence}</p>
+            <p>Срок · {envelope.expires}</p>
+            <p>Memo · <bdi>{envelope.note}</bdi></p>
+            <p>Подписей в XDR · {envelope.count + (signed ? 1 : 0)}</p>
+            {#if envelope.count}<p>
+                Прежние подписи сохраняются. Их действительность и достаточность
+                не проверены.
+              </p>{/if}
+            {#each envelope.operations as op, i}
+              <div class="operation">
+                <h3>{i + 1}. {op.title}</h3>
+                <p>Источник</p>
+                <code>{op.from}</code>
+                {#each op.lines as line}<p><bdi>{line}</bdi></p>{/each}
+              </div>
+            {/each}
+            <p>Хеш Testnet</p>
+            <code>{envelope.hash}</code>
+            {#if signed}
+              {@render signedActions()}
+            {:else}
+              <p>Подпись не отправит транзакцию в сеть.</p>
+              <button
+                onclick={() =>
+                  run(async () => {
+                    const current = envelope!;
+                    const result = remote
+                      ? await serverSign(remote, current.raw)
+                      : w.cosign(a, current.raw);
+                    if (envelope === current && screen === "Подписать")
+                      signed = result;
+                  })}
+              >
+                {remote ? "Подтвердить с Passkey" : "Добавить подпись"}
+              </button>
+            {/if}
+            <button
+              onclick={() => {
+                resetDraft();
+                status = "";
+              }}
+            >
+              Новый XDR
+            </button>
+          {/if}
+        </section>
       {:else if (ready || canPay) && screen === "Перевод"}<section>
           {#if !draft}
             <h2>Перевод</h2>
@@ -958,19 +1058,7 @@
               Комиссия 0.0000100 XLM · № {draft.sequence} · до {draft.expires}
             </p>
             {#if signed}
-              <textarea aria-label="Подписанный XDR" readonly value={signed}
-              ></textarea>
-              <button
-                onclick={() => run(() => navigator.clipboard.writeText(signed))}
-              >
-                Копировать
-              </button>
-              <button
-                disabled={!!pendingHash || !!inFlight}
-                onclick={() => sendOrCheck(true)}
-              >
-                Отправить в Testnet
-              </button>
+              {@render signedActions()}
             {:else}
               <button
                 onclick={() =>
@@ -1114,7 +1202,7 @@
     {/if}
   </fieldset>
   <footer>
-    Stellar Testnet · B4.8 · Только тестовые средства<Updates
+    Stellar Testnet · Только тестовые средства<Updates
       lock={() => {
         if (a) lock();
       }}
@@ -1366,6 +1454,13 @@
     align-items: center;
     justify-content: space-between;
     gap: 8px;
+  }
+  .operation {
+    border-top: 1px solid #dae5e4;
+    overflow-wrap: anywhere;
+  }
+  .actions {
+    flex-wrap: wrap;
   }
   .actions button {
     flex: 1;
