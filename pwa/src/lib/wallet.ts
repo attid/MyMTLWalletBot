@@ -1,3 +1,4 @@
+import { android, available, biometric, forget } from "./android";
 import { isTestnet, storagePrefix } from "./stellar-network";
 import { swap } from "./swap";
 import { inspectXdr, cosign, externalHash } from "./external";
@@ -16,6 +17,7 @@ import { balance, build, history, paymentOutcome } from "./network";
 import { groupSlot, groupInfo, groupSession, configure, detach } from "./group";
 import { paymentUri } from "./sep7";
 import QR from "qrcode";
+const deviceKey = android ? biometric : prf;
 const prefix = isTestnet ? "mtl-test-v1/" : "wallet-v1/";
 const pendingPrefix = isTestnet ? "mtl-testnet-pending/" : "pending/";
 const appStorage = {
@@ -27,6 +29,11 @@ const appStorage = {
 function pending(a: string) {
   const value = appStorage.get(pendingPrefix + a);
   return value && /^[0-9a-f]{64}$/.test(value) ? value : "";
+}
+async function removeDevice(a: string) {
+  const saved = appStorage.get("device/" + a);
+  if (android && saved) await forget(a, JSON.parse(saved).id);
+  appStorage.remove("device/" + a);
 }
 function forgetPayment(a: string, hash: string) {
   if (pending(a) === hash) appStorage.remove(pendingPrefix + a);
@@ -165,16 +172,16 @@ export function wallet() {
     },
     disableDevice(a: string) {
       current(a);
-      appStorage.remove("device/" + a);
+      return removeDevice(a);
     },
     async remove(a: string, password: string, confirmation: string) {
       check(confirmation === "УДАЛИТЬ");
       if (appStorage.get(prefix + address(a)) !== "watch")
         await authorize(a, password);
       lock();
+      await removeDevice(a);
       detach(a);
       for (const field of [
-        "device/",
         "verified/",
         pendingPrefix,
         "timeout/",
@@ -201,6 +208,7 @@ export function wallet() {
       appStorage.set("name/" + address(a), name.trim().slice(0, 32)),
     enrolled: (a: string) => !!appStorage.get("device/" + a),
     async supportsDevice() {
+      if (android) return available();
       if (typeof PublicKeyCredential === "undefined") return false;
       const capabilities = await PublicKeyCredential.getClientCapabilities?.();
       return (
@@ -309,17 +317,30 @@ export function wallet() {
         password === undefined
           ? JSON.parse(appStorage.get("device/" + a) || "null")
           : null;
-      const k = device
-        ? await openBox(device.box, (await prf(a, device.id)).secret, "prf")
-        : await openBox(appStorage.get(prefix + a)!, password!, "local");
-      check(token === generation && k.publicKey() === a);
-      active = k;
+      const access = device ? await deviceKey(a, device.id) : null;
+      try {
+        const k = access
+          ? await openBox(device.box, access.secret, "prf")
+          : await openBox(appStorage.get(prefix + a)!, password!, "local");
+        check(token === generation && k.publicKey() === a);
+        active = k;
+      } finally {
+        if (android && access) new Uint8Array(access.secret).fill(0);
+      }
     },
     async enroll(a: string) {
-      const { secret, id } = await prf(a);
-      const box = await seal(current(a), secret, "prf");
       current(a);
-      appStorage.set("device/" + a, JSON.stringify({ id, box }));
+      const { secret, id } = await deviceKey(a);
+      try {
+        const box = await seal(current(a), secret, "prf");
+        current(a);
+        appStorage.set("device/" + a, JSON.stringify({ id, box }));
+      } catch (e) {
+        if (android) await forget(a, id);
+        throw e;
+      } finally {
+        if (android) new Uint8Array(secret).fill(0);
+      }
     },
     async container(
       a: string,

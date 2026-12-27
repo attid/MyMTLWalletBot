@@ -1,0 +1,9 @@
+Categories:
+  - Money
+License: Unknown
+SourceCode: https://github.com/attid/MyMTLWalletBot
+Name: MTL Wallet Testnet
+Summary: Stellar Testnet wallet for testing with disposable keys
+Description: |
+  Test builds only. Use test accounts and test funds.
+  Back up test wallets before switching from a debug build.

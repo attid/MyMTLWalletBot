@@ -58,6 +58,20 @@
   let orderDraft = $state<OrderDraft>();
   import Updates from "../lib/Updates.svelte";
   import { onMount } from "svelte";
+  let incomingLink = $state("");
+  onMount(() => {
+    if (import.meta.env.VITE_ANDROID !== "1") return;
+    const host = window as Window & { mtlLink?: string };
+    const receive = () => {
+      const link = host.mtlLink;
+      delete host.mtlLink;
+      if (link && link.length <= 98304 && /^web\+stellar:(pay|tx)\?/.test(link))
+        incomingLink = link;
+    };
+    window.addEventListener("mtl-link", receive);
+    receive();
+    return () => window.removeEventListener("mtl-link", receive);
+  });
   import Cloud from "../lib/Cloud.svelte";
   let restoring = $state(false);
   let cloud = $state(false);
@@ -632,6 +646,25 @@
       </button>{/if}{#if isTestnet}<strong>TESTNET</strong>{/if}
   </header>
   <fieldset disabled={busy || updating}>
+    {#if incomingLink}
+      <aside>
+        <p>Получена ссылка SEP-7. Проверьте отправителя и данные операции.</p>
+        {#if a && screen === "Кошельки" && (ready || canPay)}
+          <button
+            onclick={() => {
+              navigate("Подписать");
+              raw = incomingLink;
+              incomingLink = "";
+            }}
+          >
+            Открыть ссылку SEP-7
+          </button>
+        {:else}
+          <p>Выберите и откройте кошелёк на вкладке «Кошельки».</p>
+        {/if}
+        <button onclick={() => (incomingLink = "")}>Отклонить ссылку</button>
+      </aside>
+    {/if}
     {#if a}
       <nav>
         {#each ["Кошельки", "История", "Настройки"] as item}
@@ -1201,7 +1234,7 @@
               {a}
               {group}
               {run}
-              {device}
+              device={device && import.meta.env.VITE_ANDROID !== "1"}
               done={(message) => {
                 lock();
                 status = message;
@@ -1469,6 +1502,37 @@
                 bind:value={raw}
                 spellcheck="false"></textarea>
             </label>
+            {#if import.meta.env.VITE_ANDROID === "1"}
+              <label>
+                Импорт XDR из файла
+                <input
+                  type="file"
+                  onchange={(event) => {
+                    const field = event.currentTarget;
+                    const file = field.files?.[0];
+                    field.value = "";
+                    if (!file) return;
+                    const version = selectionVersion;
+                    void run(async () => {
+                      if (file.size > 65536)
+                        throw new w.PaymentError("Файл XDR больше 64 КиБ.");
+                      const text = (await file.text()).trim();
+                      if (!/^[A-Za-z0-9+/]+={0,2}$/.test(text))
+                        throw new w.PaymentError(
+                          "Нужен текстовый XDR в формате Base64.",
+                        );
+                      if (
+                        version !== selectionVersion ||
+                        screen !== "Подписать"
+                      )
+                        return;
+                      clearRequest();
+                      raw = text;
+                    });
+                  }}
+                />
+              </label>
+            {/if}
             <Scan
               receive={(value) => {
                 if (!busy) {
@@ -1892,26 +1956,26 @@
   <footer>
     {isTestnet
       ? "Stellar Testnet · Только тестовые средства"
-      : "Stellar"}<Updates
-      lock={() => {
-        if (a) lock();
-      }}
-      bind:updating
-      bind:next={nextBuild}
-      safe={!busy &&
-        !inFlight &&
-        !linking &&
-        !reviewing &&
-        !restoring &&
-        (screen === "Кошельки" ||
-          (!a &&
-            screen === "Добавить" &&
-            !secret &&
-            !password &&
-            !recovery &&
-            !to &&
-            !files))}
-    />
+      : "Stellar"}{#if import.meta.env.VITE_ANDROID !== "1"}<Updates
+        lock={() => {
+          if (a) lock();
+        }}
+        bind:updating
+        bind:next={nextBuild}
+        safe={!busy &&
+          !inFlight &&
+          !linking &&
+          !reviewing &&
+          !restoring &&
+          (screen === "Кошельки" ||
+            (!a &&
+              screen === "Добавить" &&
+              !secret &&
+              !password &&
+              !recovery &&
+              !to &&
+              !files))}
+      />{/if}
   </footer>
 </main>
 

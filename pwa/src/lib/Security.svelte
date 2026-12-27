@@ -54,13 +54,16 @@
   </label>
   {#if enrolled}
     <p>
-      Отключение быстрого входа удалит его из этого браузера. Ключ доступа
-      останется в системе.
+      {#if import.meta.env.VITE_ANDROID === "1"}При отключении ключ быстрого
+        входа будет удалён из Android Keystore. Вход по паролю сохранится.{:else}
+        Отключение быстрого входа удалит его из этого браузера. Ключ доступа
+        останется в системе.
+      {/if}
     </p>
     <button
       onclick={() =>
-        run(() => {
-          w.disableDevice(a);
+        run(async () => {
+          await w.disableDevice(a);
           enrolled = false;
         })}
     >

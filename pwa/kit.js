@@ -5,7 +5,12 @@ import adapter from "@sveltejs/adapter-static";
  */
 export default (testnet) => ({
   kit: {
-    adapter: adapter(),
+    appDir: process.env.VITE_ANDROID === "1" ? "wallet" : "_app",
+    adapter: adapter({
+      pages:
+        process.env.VITE_ANDROID === "1" ? "../android/build/site" : "build",
+    }),
+    serviceWorker: { register: process.env.VITE_ANDROID !== "1" },
     csp: {
       mode: "hash",
       directives: {

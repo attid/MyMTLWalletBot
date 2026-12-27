@@ -1,4 +1,13 @@
 services:
+  pwa:
+    profiles: [pwa]
+    image: ghcr.io/attid/mmwb-pwa:latest
+    ports: ["127.0.0.1:8080:8080"]
+    read_only: true
+    tmpfs: [/data]
+    cap_drop: [ALL]
+    security_opt: [no-new-privileges:true]
+
   bot:
     build: .
     restart: always

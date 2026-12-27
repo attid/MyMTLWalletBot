@@ -1,0 +1,11 @@
+**
+!package.json
+!pnpm-lock.yaml
+!pnpm-workspace.yaml
+!tsconfig.json
+!vite.config.ts
+!kit.js
+!sep7-origins.js
+!src/
+!static/
+!Caddyfile

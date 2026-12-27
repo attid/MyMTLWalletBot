@@ -145,3 +145,10 @@ mtl-google-doc.json
 .vscode/settings.json
 /docs/test_output.txt
 /docs/drafts/
+
+# Android and F-Droid signing material
+*.jks
+*.keystore
+*.p12
+/fdroid/site/
+/fdroid/*.password

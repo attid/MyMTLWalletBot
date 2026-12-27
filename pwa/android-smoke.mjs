@@ -1,0 +1,142 @@
+import { chromium, expect } from "@playwright/test";
+import QRCode from "qrcode";
+import assert from "node:assert/strict";
+import { execFileSync } from "node:child_process";
+
+const apk = "../android/build/outputs/apk/debug/mtl-testnet-debug.apk";
+const files = new Set(
+  execFileSync("unzip", ["-Z1", apk], { encoding: "utf8" }).split("\n"),
+);
+assert(!files.has("assets/service-worker.js"));
+const origin = "https://appassets.androidplatform.net";
+const browser = await chromium.launch({
+  args: [
+    "--use-fake-device-for-media-stream",
+    "--use-fake-ui-for-media-stream",
+  ],
+});
+try {
+  const page = await browser.newPage();
+  /** @type {string[]} */
+  const errors = [];
+  page.on("pageerror", (error) => errors.push(error.message));
+  await page.route("**/*", (route) => {
+    const url = new URL(route.request().url());
+    const file =
+      "assets" + (url.pathname === "/" ? "/index.html" : url.pathname);
+    if (url.origin !== origin || !files.has(file)) {
+      errors.push(url.href);
+      return route.abort();
+    }
+    return route.fulfill({
+      body: execFileSync("unzip", ["-p", apk, file]),
+      contentType: file.endsWith(".html")
+        ? "text/html"
+        : file.endsWith(".js")
+          ? "text/javascript"
+          : file.endsWith(".css")
+            ? "text/css"
+            : "application/json",
+    });
+  });
+  const link = "web+stellar:pay?destination=invalid&memo='test'";
+  await page.addInitScript((value) => {
+    Object.assign(window, { mtlLink: value });
+    let registered = "";
+    let cancel = true;
+    const bridge = {
+      onmessage: /** @type {null | ((e: MessageEvent<string>) => void)} */ (
+        null
+      ),
+      postMessage(/** @type {string} */ data) {
+        const { token, op, account, id } = JSON.parse(data);
+        const alias = account + id;
+        let value = "";
+        if (op === "available") value = "yes";
+        if (op === "enroll") registered = alias;
+        if (registered === alias) {
+          if (op === "delete") {
+            registered = "";
+            value = "ok";
+          } else if (op === "unlock" && cancel) {
+            cancel = false;
+          } else value = btoa("x".repeat(32));
+        }
+        queueMicrotask(() =>
+          bridge.onmessage?.(
+            new MessageEvent("message", {
+              data: JSON.stringify({ token, value }),
+            }),
+          ),
+        );
+      },
+    };
+    Object.assign(window, { mtlBiometric: bridge });
+  }, link);
+  await page.goto(origin);
+  page.setDefaultTimeout(5000);
+  await page.getByText(/Только тестовые средства/).waitFor({ timeout: 5000 });
+  await page.getByText("Отклонить ссылку").waitFor();
+  const password = page.getByLabel(/Локальный пароль/);
+  await password.fill("local-testing-only");
+  await page.getByText("Создать кошелёк", { exact: true }).click();
+  await page.locator("article summary").click();
+  await password.fill("local-testing-only");
+  await page.getByText("Открыть", { exact: true }).click();
+  await page.getByText("Открыть ссылку SEP-7").click();
+  const input = page.getByLabel("XDR", { exact: true });
+  assert.equal(await input.inputValue(), link);
+  await page.evaluate(() => {
+    Object.assign(window, { mtlLink: "web+stellar:tx?xdr=other" });
+    window.dispatchEvent(new Event("mtl-link"));
+  });
+  await page.getByText("Отклонить ссылку").click();
+  assert.equal(await input.inputValue(), link);
+  await page.getByText("Сканировать QR").waitFor();
+  await page.getByLabel("Импорт XDR из файла").setInputFiles({
+    name: "demo.xdr",
+    mimeType: "text/plain",
+    buffer: Buffer.from("AAAAAQ==\n"),
+  });
+  await expect(input).toHaveValue("AAAAAQ==");
+  const qr = "web+stellar:tx?xdr=AAAAAQ%3D%3D";
+  await page.getByLabel("QR из изображения").setInputFiles({
+    name: "demo.png",
+    mimeType: "image/png",
+    buffer: await QRCode.toBuffer(qr),
+  });
+  await expect(input).toHaveValue(qr);
+  await page.getByText("Сканировать QR").click();
+  await page.waitForFunction(
+    () => (document.querySelector("video")?.videoWidth ?? 0) > 0,
+    null,
+    { timeout: 5000 },
+  );
+  await page.getByText("Остановить камеру").click();
+  await page.getByText("Сканировать QR").waitFor();
+  const click = (/** @type {string} */ name) =>
+    page.getByRole("button", { name, exact: true }).click();
+  await click("Настройки");
+  await click("Настроить быстрый вход");
+  await expect(page.getByText("Быстрый вход настроен")).toBeVisible();
+  await click("Заблокировать");
+  await click("Войти с помощью устройства");
+  await expect(page.getByText(/Быстрый вход не выполнен/)).toBeVisible();
+  await click("Войти с помощью устройства");
+  await click("Настройки");
+  await click("Отключить быстрый вход");
+  await click("Заблокировать");
+  await expect(page.getByText("Войти с помощью устройства")).toHaveCount(0);
+  await password.fill("local-testing-only");
+  await click("Открыть");
+  await expect(page.getByText("Подписать", { exact: true })).toBeVisible();
+  assert.equal(
+    await page.evaluate(
+      async () => (await navigator.serviceWorker.getRegistrations()).length,
+    ),
+    0,
+  );
+  assert.deepEqual(errors, []);
+} finally {
+  await browser.close();
+}

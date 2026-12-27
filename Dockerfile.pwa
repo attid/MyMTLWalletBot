@@ -1,0 +1,16 @@
+FROM node:24.19.0-bookworm-slim AS build
+WORKDIR /app
+RUN npm install -g pnpm@11.23.0 --ignore-scripts
+COPY package.json pnpm-lock.yaml pnpm-workspace.yaml ./
+RUN pnpm install --frozen-lockfile --ignore-scripts
+COPY . .
+ARG PWA_MODE
+RUN case "$PWA_MODE" in production|testnet) ;; *) exit 1 ;; esac && \
+    pnpm exec vite build --mode "$PWA_MODE"
+
+FROM caddy:2.10.2-alpine@sha256:4c6e91c6ed0e2fa03efd5b44747b625fec79bc9cd06ac5235a779726618e530d
+RUN setcap -r /usr/bin/caddy
+COPY Caddyfile /etc/caddy/Caddyfile
+COPY --from=build /app/build/ /srv/
+USER 1000:1000
+EXPOSE 8080
