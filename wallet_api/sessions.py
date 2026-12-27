@@ -17,7 +17,7 @@ from pydantic import BaseModel, ConfigDict, Field
 from webauthn import verify_authentication_response
 from webauthn.helpers.exceptions import WebAuthnException
 
-from registry import transaction
+from registry import manage_locked, owner_epoch, transaction
 
 COOKIE = "__Host-mtl"
 TTL = 900
@@ -37,7 +37,7 @@ class Login(Device):
 class Purpose(BaseModel):
     model_config = ConfigDict(extra="forbid")
     action: Literal[
-        "wallets", "logout", "prepare", "status", "inbox", "reply", "backup"
+        "wallets", "logout", "prepare", "status", "inbox", "reply", "backup", "devices"
     ]
 
 
@@ -145,6 +145,10 @@ def install(app, store):
                 credential_key,
                 counter,
             )
+            cur.execute(
+                "update wallet_device_info set last_login=current_timestamp where device_id=?",
+                (body.device,),
+            )
         token = secrets.token_urlsafe(32)
         old = request.cookies.get(COOKIE)
         if old:
@@ -184,6 +188,7 @@ def install(app, store):
         )
         return key, device, owner
 
+    install_devices(app, store, authorize, session)
     import backups
 
     backups.install(app, store, session, authorize)
@@ -214,26 +219,16 @@ def install(app, store):
                     "grantId": hashlib.sha256(f"{device}:{i}:{a}".encode()).hexdigest(),
                     "address": a,
                     "kind": "watch" if pin == 10 else "free" if free else "paid",
-                    "capabilities": ["view", "payment"]
-                    if permission == "payment"
-                    and free == 1
-                    and pin == 0
-                    and a == signer
-                    else ["view", "inbox", "backup"]
-                    if permission == "inbox" and pin == 10 and free == 0 and backup
-                    else ["view", "backup"]
-                    if permission == "view" and pin == 10 and free == 0 and backup
-                    else ["view", "inbox"]
-                    if permission == "inbox" and pin == 10 and free == 0
-                    else ["view"],
+                    "capabilities": capabilities(a, free, pin, permission, backup),
                     "version": version,
                 }
                 for i, a, free, pin, version, permission, backup in cur.fetchall()
             ]
+            management = can_manage(cur, device)
         remaining = store.ttl(key)
         if remaining <= 0:
             raise HTTPException(401)
-        return {"wallets": items, "expiresIn": remaining}
+        return {"wallets": items, "expiresIn": remaining, "canManage": management}
 
     @app.post("/v1/session/logout")
     def logout(request: Request):
@@ -243,3 +238,152 @@ def install(app, store):
         response = JSONResponse({"ok": True})
         response.delete_cookie(COOKIE, secure=True, httponly=True, samesite="strict")
         return response
+
+
+class DeviceOptions(BaseModel):
+    model_config = ConfigDict(extra="forbid", strict=True)
+    action: Literal[
+        "devices", "revoke_device", "revoke_grant", "revoke_all", "revoke_others"
+    ]
+    target: str = Field(default="", pattern="^([A-Za-z0-9_-]{32})?$")
+    grant: str = Field(default="", pattern="^([a-f0-9]{64})?$")
+
+
+class DeviceConfirmation(BaseModel):
+    model_config = ConfigDict(extra="forbid", strict=True)
+    challenge: str = Field(pattern="^[A-Za-z0-9_-]{43}$")
+    credential: dict
+
+
+def can_manage(cur, device):
+    cur.execute(
+        "select can_manage from wallet_device_info where device_id=?", (device,)
+    )
+    row = cur.fetchone()
+    return bool(row and row[0] == 1)
+
+
+def device_view(cur, owner, current):
+    if not can_manage(cur, current):
+        raise HTTPException(403)
+    cur.execute(
+        """select d.device_id,d.label,d.thumbprint,i.can_manage,i.created_at,i.last_login
+        from wallet_devices d left join wallet_device_info i on d.device_id=i.device_id
+        where d.owner_id=? and d.revoked_at is null and d.network='testnet' order by d.device_id""",
+        (owner,),
+    )
+    devices = {
+        k: {
+            "label": name,
+            "fingerprint": fp[:12],
+            "manager": bool(m),
+            "created": str(c)[:16] if c else None,
+            "login": str(l)[:16] if l else None,
+            "grants": [],
+            "hidden": 0,
+        }
+        for k, name, fp, m, c, l in cur.fetchall()
+    }
+    if current not in devices:
+        raise HTTPException(401)
+    cur.execute(
+        """select g.device_id,g.wallet_id,g.address_snapshot,g.permission,b.wallet_id,w.free_wallet,w.use_pin
+      from wallet_device_access g join wallet_devices d on d.device_id=g.device_id
+      join mymtlwalletbot w on w.id=g.wallet_id and w.user_id=d.owner_id
+      left join wallet_backup_access b on b.device_id=g.device_id and b.wallet_id=g.wallet_id
+      where d.owner_id=? and d.network='testnet' and d.revoked_at is null and w.need_delete=0
+      and g.address_snapshot=w.public_key and g.permission in ('view','inbox','payment') order by g.wallet_id""",
+        (owner,),
+    )
+    rows = cur.fetchall()
+    visible = {i for k, i, *_ in rows if k == current}
+    grants = {}
+    for k, i, a, p, b, free, pin in rows:
+        if i not in visible:
+            devices[k]["hidden"] += 1
+            continue
+        gid = hashlib.sha256(f"{k}:{i}:{a}".encode()).hexdigest()
+        grants[(k, gid)] = str(i)
+        devices[k]["grants"].append(
+            {"id": gid, "address": a, "permissions": capabilities(a, free, pin, p, b)}
+        )
+    return devices, grants
+
+
+def capabilities(a, free, pin, permission, backup):
+    result = ["view"]
+    if (
+        permission == "payment"
+        and free == 1
+        and pin == 0
+        and a == os.getenv("TESTNET_SIGNER")
+    ):
+        result.append("payment")
+    if pin == 10 and free == 0:
+        if permission == "inbox":
+            result.append("inbox")
+        if backup:
+            result.append("backup")
+    return result
+
+
+def install_devices(app, store, authorize, session):
+    @app.post("/v1/devices/options")
+    def options(body: DeviceOptions, request: Request):
+        action, target, gid = body.action, body.target, body.grant
+        binding = f".{action}.{target}.{gid}"
+        with transaction() as cur:
+            sk, current, owner = authorize(cur, request, "devices", binding)
+            version = owner_epoch(cur, owner)
+            devices, grants = device_view(cur, owner, current)
+            if action == "devices":
+                return {"current": current, "devices": devices}
+            if action in ("revoke_all", "revoke_others"):
+                if target or gid:
+                    raise HTTPException(422)
+            elif (
+                target not in devices
+                or (action == "revoke_grant" and (target, gid) not in grants)
+                or (action == "revoke_device" and gid)
+            ):
+                raise HTTPException(404)
+            challenge = secrets.token_urlsafe(32)
+            store.set(
+                "device-action:" + challenge,
+                json.dumps([sk, version, action, target, gid, list(devices)]),
+                ex=60,
+            )
+            return {"challenge": challenge, "credential": identity(cur, current)[3]}
+
+    @app.post("/v1/devices/finish")
+    def finish(body: DeviceConfirmation, request: Request):
+        sk, (current, owner, epoch) = session(request)
+        raw = store.getdel("device-action:" + body.challenge)
+        if not raw:
+            raise HTTPException(410)
+        prior, version, action, target, gid, keys = json.loads(raw)
+        if sk != prior:
+            raise HTTPException(403)
+        with transaction() as cur:
+            if owner_epoch(cur, owner) != version:
+                raise HTTPException(409)
+            live, current_epoch, _, *cred = identity(cur, current)
+            if (live, current_epoch) != (owner, epoch):
+                raise HTTPException(401)
+            devices, grants = device_view(cur, owner, current)
+            if keys != list(devices) or (gid and (target, gid) not in grants):
+                raise HTTPException(409)
+            verify_user(cur, current, body.credential, body.challenge, *cred)
+            manage_locked(
+                cur,
+                owner,
+                action,
+                current if action == "revoke_others" else target,
+                [grants[target, gid]] if gid else [],
+            )
+        disconnected = action == "revoke_all" or (
+            action == "revoke_device" and target == current
+        )
+        if disconnected:
+            store.delete(sk)
+        return {"disconnected": disconnected}

@@ -91,6 +91,7 @@ const bot = (rid, index = 0, requests = undefined) =>
         {
           rid,
           owner,
+          manage_devices: index === 1,
           action:
             transfer && index === 1
               ? "approve_payment"
@@ -106,6 +107,7 @@ const bot = (rid, index = 0, requests = undefined) =>
         {
           rid,
           owner,
+          manage_devices: index === 1,
           action:
             transfer && index === 1
               ? "approve_payment"
@@ -761,6 +763,79 @@ try {
       await click("Войти с Passkey");
       await page.getByText("Серверные · 1").waitFor();
       assert.equal(await page.locator("select option").count(), 2);
+      if (!process.env.MTL_TEST_A) {
+        const extra = await browser.newContext();
+        const laptop = await extra.newPage();
+        laptop.setDefaultTimeout(10000);
+        const virt = await extra.newCDPSession(laptop);
+        await virt.send("WebAuthn.enable");
+        await virt.send("WebAuthn.addVirtualAuthenticator", {
+          options: {
+            protocol: "ctap2",
+            transport: "internal",
+            hasResidentKey: true,
+            hasUserVerification: true,
+            isUserVerified: true,
+            automaticPresenceSimulation: true,
+          },
+        });
+        const press = (/** @type {string} */ name) =>
+          laptop.getByRole("button", { name, exact: true }).click();
+        await laptop.goto("https://localhost:8443/");
+        await press("Подключить Telegram");
+        await laptop.getByLabel("Название устройства").fill("Ноутбук");
+        await press("Получить код");
+        const pair = (
+          await laptop.getByText(/^\/linkwallet /).innerText()
+        ).split(" ")[1];
+        assert.equal(bot(pair, 0), "200\n403\n403\n200\n409");
+        await press("Завершить подключение");
+        await press("Войти с Passkey");
+        await laptop.getByText("Серверные · 1").waitFor();
+        await press("Настройки");
+        assert.equal(
+          await laptop.getByText("Подключённые устройства").count(),
+          0,
+        );
+        await click("Настройки");
+        const response = page.waitForResponse((r) =>
+          r.url().endsWith("/devices/options"),
+        );
+        await click("Подключённые устройства");
+        const rows = await (await response).json();
+        assert.equal(Object.keys(rows.devices).length, 2);
+        assert(!JSON.stringify(rows).includes(addresses[0]));
+        await page.getByText("Адресов без общего доступа · 1").waitFor();
+        if (process.env.MTL_SHOTS)
+          await page.screenshot({
+            path: process.env.MTL_SHOTS + "/devices.png",
+            fullPage: true,
+          });
+        await click("Отключить остальные");
+        await click("Отмена");
+        await click("Отключить остальные");
+        await click("Отозвать с Passkey");
+        await page.getByText("Подключённые устройства · 1").waitFor();
+        await press("Обновить");
+        await laptop.getByText("Войти с Passkey").waitFor();
+        await extra.close();
+        await click("Отключить адрес");
+        await click("Отозвать с Passkey");
+        await page.getByText("Серверные · 0").waitFor();
+        if (
+          !(await page
+            .getByText("Подключённые устройства", { exact: true })
+            .count())
+        )
+          await click("Настройки");
+        await click("Подключённые устройства");
+        await click("Отключить все устройства");
+        await click("Отозвать с Passkey");
+        await page.getByText("Привязка недоступна").waitFor();
+        console.log(
+          "Device management: hidden addresses, cancel, revoke others, grant, all OK",
+        );
+      }
     }
     await context.close();
   }

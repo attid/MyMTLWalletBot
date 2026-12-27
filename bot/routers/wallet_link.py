@@ -28,6 +28,7 @@ class Exchange(Protocol):
         /,
         *,
         backup_ids: list[str] | None = None,
+        manage_devices: bool = False,
     ) -> dict[str, Any]: ...
 
 
@@ -38,9 +39,12 @@ async def exchange(
     ids: list[str],
     *,
     backup_ids: list[str] | None = None,
+    manage_devices: bool = False,
 ) -> dict[str, Any]:
     path = "link"
     payload: dict[str, Any] = {"rid": rid, "owner": owner, "action": action, "ids": ids}
+    if manage_devices:
+        payload["manage_devices"] = True
     if backup_ids:
         payload["backup_ids"] = backup_ids
     if action == "create_request":
@@ -84,22 +88,36 @@ def make_router(call: Exchange = exchange) -> Router:
             selected.intersection_update(available)
             eligible = {i for i in selected if available[i].get("backup")}
             backups = set(data.get("link_backups", []))
+            management = bool(data.get("link_management"))
             token = data.get("link_backup_token")
-            if action.startswith(("save.", "both.")):
+            if action.startswith(("save.", "both.", "pay.")):
                 mode, supplied = action.split(".", 1)
                 if (
                     not token
                     or supplied != token
-                    or not backups
+                    or not (backups or management)
                     or not backups <= eligible
                 ):
                     return
-                action = "approve_inbox" if mode == "both" else "approve"
-            elif backups and action.startswith("approve"):
+                action = {
+                    "save": "approve",
+                    "both": "approve_inbox",
+                    "pay": "approve_payment",
+                }[mode]
+            elif (backups or management) and action.startswith("approve"):
                 return
             if action in ("approve", "approve_payment", "approve_inbox", "deny"):
                 if action == "deny" or selected:
-                    if backups and action != "deny":
+                    if management and action != "deny":
+                        await call(
+                            rid,
+                            user,
+                            action,
+                            sorted(selected),
+                            backup_ids=sorted(backups),
+                            manage_devices=True,
+                        )
+                    elif backups and action != "deny":
                         await call(
                             rid,
                             user,
@@ -119,6 +137,8 @@ def make_router(call: Exchange = exchange) -> Router:
                         app_context=app_context,
                     )
                     return
+            elif action == "management" and selected:
+                management = not management
             elif action == "all":
                 selected = set(available)
             elif action in available:
@@ -126,12 +146,14 @@ def make_router(call: Exchange = exchange) -> Router:
             elif action.startswith("copy.") and action[5:] in eligible:
                 backups.symmetric_difference_update([action[5:]])
             backups.intersection_update(eligible & selected)
-            token = secrets.token_urlsafe(9) if backups else None
+            management = management and bool(selected)
+            token = secrets.token_urlsafe(9) if backups or management else None
             await state.update_data(
                 link_request=rid,
                 link_selection=sorted(selected),
                 link_backups=sorted(backups),
                 link_backup_token=token,
+                link_management=management,
             )
 
             def button(label: str, value: str):
@@ -156,32 +178,54 @@ def make_router(call: Exchange = exchange) -> Router:
             if selected:
                 buttons.append(
                     [
-                        button(f"Просмотр и копии ({len(backups)})", f"save.{token}")
-                        if backups
-                        else button("Только просмотр", "approve")
+                        button(
+                            ("☑" if management else "☐") + " Управление устройствами",
+                            "management",
+                        )
+                    ]
+                )
+                suffix = f" и копии ({len(backups)})" if backups else ""
+                if management:
+                    suffix += " + управление"
+                buttons.append(
+                    [
+                        button(
+                            "Просмотр" + suffix if token else "Только просмотр",
+                            f"save.{token}" if token else "approve",
+                        )
                     ]
                 )
                 if all(available[i].get("inbox") for i in selected):
                     buttons.append(
                         [
                             button(
-                                f"Заявки в PWA и копии ({len(backups)})",
-                                f"both.{token}",
-                            )
-                            if backups
-                            else button(
-                                "Получать заявки на подпись в PWA", "approve_inbox"
+                                "Заявки в PWA" + suffix
+                                if token
+                                else "Получать заявки на подпись в PWA",
+                                f"both.{token}" if token else "approve_inbox",
                             )
                         ]
                     )
                 if all(available[i].get("payment") for i in selected):
                     buttons.append(
-                        [button("Разрешить переводы с Passkey", "approve_payment")]
+                        [
+                            button(
+                                "Переводы с Passkey" + suffix
+                                if token
+                                else "Разрешить переводы с Passkey",
+                                f"pay.{token}" if token else "approve_payment",
+                            )
+                        ]
                     )
             await send_message(
                 session,
                 user,
                 f"Testnet · Выберите кошельки\n{info['label']} · {info['fingerprint'][:12]}\nСверьте код {info['code']} на своём устройстве. Если запрос чужой, отмените."
+                + (
+                    "\nУстройство сможет видеть все подключения и отзывать их доступ с подтверждением Passkey."
+                    if management
+                    else ""
+                )
                 + (
                     "\n«Копии» разрешает устройству создавать и удалять зашифрованные копии этого адреса. Загрузку нужно подтвердить отдельно в PWA."
                     if any(available[i].get("backup") for i in selected)

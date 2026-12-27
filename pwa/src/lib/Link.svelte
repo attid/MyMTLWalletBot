@@ -1,4 +1,7 @@
 <script lang="ts">
+  import Devices from "./Devices.svelte";
+  let management = $state(false),
+    rights = $state("");
   import { onMount } from "svelte";
 
   import {
@@ -34,9 +37,11 @@
   }
   async function load(focus = false) {
     const version = ++revision;
-    const { wallets, expiresIn } = await session("wallets");
+    const { wallets, expiresIn, canManage } = await session("wallets");
     if (version !== revision) return;
     active = true;
+    management = canManage;
+    rights = JSON.stringify(wallets);
     liveCount = wallets.length;
     expiry = Date.now() + expiresIn * 1000;
     clearTimeout(timer);
@@ -161,6 +166,15 @@
             Выйти
           </button>
         </div>
+        {#if show && management}{#key rights}<Devices
+              changed={async (removed) => {
+                if (removed) {
+                  channel?.postMessage("logout");
+                  disconnected = true;
+                  await clear();
+                } else await access("refresh");
+              }}
+            />{/key}{/if}
       {:else}
         <b>
           {disconnected ? "Привязка недоступна" : "Устройство зарегистрировано"}

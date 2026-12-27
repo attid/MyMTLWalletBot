@@ -30,6 +30,7 @@ def create_app(network: str) -> FastAPI:
     paths.update(
         "/v1/backups/" + a for a in ("options", "finish", "recover", "download")
     )
+    paths.update("/v1/devices/" + a for a in ("options", "finish"))
     paths.update("/v1/session/" + a for a in ("start", "finish", "challenge", "logout"))
     if signing:
         paths.update({"/v1/sign/prepare", "/v1/sign/confirm", "/v1/sign/status"})

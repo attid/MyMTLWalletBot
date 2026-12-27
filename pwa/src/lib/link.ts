@@ -194,11 +194,12 @@ export async function session(action: "wallets" | "logout") {
   };
   if (action === "logout") {
     await api("session/logout", {}, headers);
-    return { wallets: [], expiresIn: 0 };
+    return { wallets: [], expiresIn: 0, canManage: false };
   }
   return (await api("wallets", undefined, headers)) as {
     wallets: Grant[];
     expiresIn: number;
+    canManage: boolean;
   };
 }
 export const alias = (g: Grant) =>
@@ -347,4 +348,55 @@ export async function inbox(reply?: { requestId: string; signedXdr: string }) {
     },
   );
   return (reply ? [response] : response.items) as InboxItem[];
+}
+
+export type DeviceList = {
+  current: string;
+  devices: Record<
+    string,
+    {
+      label: string;
+      fingerprint: string;
+      manager: boolean;
+      created: string | null;
+      login: string | null;
+      hidden: number;
+      grants: { id: string; address: string; permissions: string[] }[];
+    }
+  >;
+};
+export type Revocation = {
+  action: "revoke_all" | "revoke_others" | "revoke_device" | "revoke_grant";
+  target: string;
+  grant: string;
+};
+async function deviceOptions(action: string, target = "", grant = "") {
+  const binding = await existing();
+  check(binding);
+  const { nonce } = await api("session/challenge", { action: "devices" });
+  const proof = await signRequest(
+    binding,
+    "devices",
+    [nonce, action, target, grant].join("."),
+  );
+  return api(
+    "devices/options",
+    { action, target, grant },
+    { "X-MTL-Nonce": nonce, "X-MTL-Proof": proof },
+  );
+}
+export async function devices(): Promise<DeviceList> {
+  return deviceOptions("devices");
+}
+export async function revoke({
+  action,
+  target,
+  grant,
+}: Revocation): Promise<boolean> {
+  const { challenge, credential } = await deviceOptions(action, target, grant);
+  const result = await api("devices/finish", {
+    challenge,
+    credential: await assertion(challenge, credential),
+  });
+  return result.disconnected;
 }

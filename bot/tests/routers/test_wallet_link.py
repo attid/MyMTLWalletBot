@@ -164,15 +164,16 @@ async def test_testnet_payment_commands(mock_telegram, router_app_context, route
 @pytest.mark.parametrize(
     "mode,expected", [("save", "approve"), ("both", "approve_inbox")]
 )
+@pytest.mark.parametrize("management", [False, True])
 async def test_per_address_backup_consent(
-    mock_telegram, router_app_context, router_bot, mode, expected
+    mock_telegram, router_app_context, router_bot, mode, expected, management
 ):
     rid = "c" * 32
     approvals = []
 
-    async def call(req, owner, action, ids, *, backup_ids=None):
+    async def call(req, owner, action, ids, *, backup_ids=None, manage_devices=False):
         if action != "open":
-            approvals.append((action, ids, backup_ids))
+            approvals.append((action, ids, backup_ids, manage_devices))
         return {
             "code": "123456",
             "fingerprint": "a" * 64,
@@ -226,8 +227,14 @@ async def test_per_address_backup_consent(
     assert buttons()["copy.1"] == "☐ Копии"
     await click("copy.2")
     assert buttons()["copy.2"] == "☑ Копии"
+    assert buttons()["management"].startswith("☐")
+    if management:
+        previous = next(k for k in buttons() if k.startswith("save."))
+        await click("management")
+        await click(previous)
+        assert buttons()["management"].startswith("☑")
     await click(stale)
     await click("approve")
     assert not approvals
     await click(next(k for k in buttons() if k.startswith(mode + ".")))
-    assert approvals == [(expected, ["1", "2", "3"], ["2"])]
+    assert approvals == [(expected, ["1", "2", "3"], ["2"], management)]

@@ -208,3 +208,75 @@ def test_recovery_has_one_attempt_and_no_login(fixture, monkeypatch):
     assert client.post("/v1/backups/download", json=payload).status_code == 403
     assert client.post("/v1/backups/download", json=payload).status_code == 410
     assert not client.cookies
+
+
+@pytest.mark.parametrize(
+    "case",
+    [
+        "no-right",
+        "tampered",
+        "foreign",
+        "changed",
+        "invalid-passkey",
+        "ok",
+        "self",
+        "lost",
+        "list-change",
+    ],
+)
+def test_device_management(fixture, monkeypatch, case):
+    client, _, cur, sign = fixture
+    version = Mock(return_value=1)
+    monkeypatch.setattr(sessions, "owner_epoch", version)
+    monkeypatch.setattr(sessions, "can_manage", lambda *_: case != "no-right")
+    action = "revoke_device"
+    target = DEVICE if case == "self" else "b" * 32
+    rows = [(DEVICE, "Mobile", "m" * 64, 1, None, None)]
+    if case not in ("foreign", "self"):
+        rows.append((target, "Laptop", "l" * 64, 0, None, None))
+    after = rows[:1] if case == "list-change" else rows
+    cur.fetchall.side_effect = [rows, [], after, []]
+    nonce = client.post("/v1/session/challenge", json={"action": "devices"}).json()[
+        "nonce"
+    ]
+    headers = {
+        "X-MTL-Nonce": nonce,
+        "X-MTL-Proof": sign("devices", f"{nonce}.{action}.{target}."),
+    }
+    revoke = Mock()
+    monkeypatch.setattr(sessions, "manage_locked", revoke)
+    result = client.post(
+        "/v1/devices/options",
+        headers=headers,
+        json={"action": action, "target": DEVICE if case == "tampered" else target},
+    )
+    if case in ("no-right", "tampered", "foreign"):
+        assert result.status_code == (404 if case == "foreign" else 403)
+        revoke.assert_not_called()
+        return
+    assert result.status_code == 200
+    if case == "lost":
+        monkeypatch.setattr(sessions, "can_manage", lambda *_: False)
+    if case == "changed":
+        version.return_value = 2
+    if case in ("ok", "self"):
+        monkeypatch.setattr(sessions, "verify_user", Mock())
+    payload = {"challenge": result.json()["challenge"], "credential": {}}
+    result = client.post("/v1/devices/finish", json=payload)
+    assert (
+        result.status_code
+        == {
+            "ok": 200,
+            "self": 200,
+            "list-change": 409,
+            "changed": 409,
+            "lost": 403,
+            "invalid-passkey": 403,
+        }[case]
+    )
+    assert client.post("/v1/devices/finish", json=payload).status_code == 410
+    if case in ("ok", "self"):
+        assert result.json()["disconnected"] == (case == "self")
+        revoke.assert_called_once_with(cur, 123, action, target, [])
+    else:
+        revoke.assert_not_called()

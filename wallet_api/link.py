@@ -49,6 +49,7 @@ class Request(Model):
 
 
 class Bot(Request):
+    manage_devices: bool = False
     backup_ids: list[str] = Field(default_factory=list, max_length=100)
     owner: int = Field(gt=0, lt=2**63)
     action: Literal[
@@ -184,6 +185,7 @@ def bot(body: Bot):
         r.update(
             payment=payment,
             backup_ids=body.backup_ids,
+            manage_devices=body.manage_devices,
             inbox=receive,
             state="approved",
             challenge=secrets.token_urlsafe(32),

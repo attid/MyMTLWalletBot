@@ -8,6 +8,7 @@ import firebirdsql
 from fastapi import HTTPException
 
 SCHEMA = {
+    "WALLET_DEVICE_INFO": "device_id varchar(32) primary key references wallet_devices, can_manage smallint default 0, created_at timestamp default current_timestamp, last_login timestamp",
     "WALLET_BACKUP_ACCESS": "device_id varchar(32),wallet_id integer,primary key(device_id,wallet_id)",
     "WALLET_BACKUPS": "copy_id varchar(22) primary key, owner_id bigint not null, address_snapshot varchar(56) not null, credential_hash char(64) unique, credential_key varchar(2048), sign_count bigint, payload varchar(1024)",
     "WALLET_PAYMENTS": "request_id varchar(32) primary key, device_id varchar(32), wallet_id integer, tx_hash char(64) unique, signed_at timestamp default current_timestamp",
@@ -96,6 +97,10 @@ def commit_grants(rid, device, record, cred):
             "insert into wallet_device_credentials(device_id,credential_hash,credential_id,credential_key,sign_count) values(?,?,?,?,?)",
             (device, *cred),
         )
+        cur.execute(
+            "insert into wallet_device_info(device_id,can_manage) values(?,?)",
+            (device, int(record.get("manage_devices", False))),
+        )
         for i, v in record["selected"].items():
             if i in record.get("backup_ids", []):
                 cur.execute(
@@ -133,49 +138,58 @@ def owner_epoch(cur, owner):
 def manage(owner, action, device, ids):
     with transaction() as cur:
         owner_epoch(cur, owner)
-        cur.execute(
-            """select d.device_id,d.label,d.thumbprint,g.wallet_id,g.address_snapshot
-           from wallet_devices d left join wallet_device_access g on
-           d.device_id=g.device_id and g.permission in ('view','payment','inbox')
-           where d.owner_id=? and d.network='testnet' and d.revoked_at is null
-           order by d.device_id,g.wallet_id""",
-            (owner,),
+        return manage_locked(cur, owner, action, device, ids)
+
+
+def manage_locked(cur, owner, action, device, ids):
+    cur.execute(
+        """select d.device_id,d.label,d.thumbprint,g.wallet_id,g.address_snapshot
+       from wallet_devices d left join wallet_device_access g on
+       d.device_id=g.device_id and g.permission in ('view','payment','inbox')
+       where d.owner_id=? and d.network='testnet' and d.revoked_at is null
+       order by d.device_id,g.wallet_id""",
+        (owner,),
+    )
+    devices = {}
+    for key, label, thumb, wallet, address in cur.fetchall():
+        item = devices.setdefault(
+            key, {"label": label, "fingerprint": thumb[:12], "grants": {}}
         )
-        devices = {}
-        for key, label, thumb, wallet, address in cur.fetchall():
-            item = devices.setdefault(
-                key, {"label": label, "fingerprint": thumb[:12], "grants": {}}
-            )
-            if wallet is not None:
-                item["grants"][str(wallet)] = address
-        if action == "devices":
-            return {"devices": devices}
-        if action != "revoke_all" and device not in devices:
+        if wallet is not None:
+            item["grants"][str(wallet)] = address
+    if action == "devices":
+        return {"devices": devices}
+    if action != "revoke_all" and device not in devices:
+        raise HTTPException(404)
+    if action == "revoke_grant":
+        if len(ids) != 1 or ids[0] not in devices[device]["grants"]:
             raise HTTPException(404)
-        if action == "revoke_grant":
-            if len(ids) != 1 or ids[0] not in devices[device]["grants"]:
-                raise HTTPException(404)
+        cur.execute(
+            """update wallet_device_access set permission='revoked',
+            grant_version=grant_version+1 where device_id=? and wallet_id=?""",
+            (device, int(ids[0])),
+        )
+    else:
+        targets = (
+            [k for k in devices if action != "revoke_others" or k != device]
+            if action in ("revoke_all", "revoke_others")
+            else [device]
+        )
+        for key in targets:
+            cur.execute(
+                """update wallet_devices set revoked_at=current_timestamp,
+                epoch=epoch+1 where device_id=? and owner_id=?""",
+                (key, owner),
+            )
             cur.execute(
                 """update wallet_device_access set permission='revoked',
-                grant_version=grant_version+1 where device_id=? and wallet_id=?""",
-                (device, int(ids[0])),
+                grant_version=grant_version+1 where device_id=? and permission in ('view','payment','inbox')""",
+                (key,),
             )
-        else:
-            for key in devices if action == "revoke_all" else [device]:
-                cur.execute(
-                    """update wallet_devices set revoked_at=current_timestamp,
-                    epoch=epoch+1 where device_id=? and owner_id=?""",
-                    (key, owner),
-                )
-                cur.execute(
-                    """update wallet_device_access set permission='revoked',
-                    grant_version=grant_version+1 where device_id=? and permission in ('view','payment','inbox')""",
-                    (key,),
-                )
-        # Invalidate pending approvals in the same transaction as the revocation.
-        cur.execute("update wallet_owners set epoch=epoch+1 where owner_id=?", (owner,))
-        cur.execute(
-            "insert into wallet_security_events(device_id,owner_id,event_name) values(?,?,?)",
-            (None if action == "revoke_all" else device, owner, action),
-        )
-        return {"state": "revoked"}
+    # Invalidate pending approvals in the same transaction as the revocation.
+    cur.execute("update wallet_owners set epoch=epoch+1 where owner_id=?", (owner,))
+    cur.execute(
+        "insert into wallet_security_events(device_id,owner_id,event_name) values(?,?,?)",
+        (None if action == "revoke_all" else device, owner, action),
+    )
+    return {"state": "revoked"}
