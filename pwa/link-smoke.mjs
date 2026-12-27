@@ -131,6 +131,15 @@ const bot = (rid, index = 0, requests = undefined) =>
       ],
     ),
   ).trim();
+/** @type {(() => Promise<void>) | undefined} */
+let revokeDesktop;
+const multi = process.env.MTL_MULTI_PAYMENT === "1";
+const signers = process.env.TESTNET_SIGNER?.split(",") ?? [];
+if (multi) {
+  assert(process.env.MTL_TEST_A);
+  assert.equal(signers.length, 3);
+  for (const key of signers) Keypair.fromPublicKey(key);
+}
 const observed = Keypair.random();
 const addresses = [
   process.env.MTL_TEST_A || Keypair.random().publicKey(),
@@ -154,14 +163,18 @@ try {
       "insert into mymtlwalletbot(id,user_id,public_key,free_wallet,use_pin) values(" +
         (owner + n) +
         "," +
-        (owner + (n === 2 ? 1 : 0)) +
+        (owner + (!multi && n === 2 ? 1 : 0)) +
         ",'" +
-        addresses[n] +
+        (multi ? signers[n] : addresses[n]) +
         "'," +
-        (n === 1 && !process.env.MTL_TEST_A ? "0,10" : (n % 2) + ",0") +
+        (multi
+          ? "1,0"
+          : n === 1 && !process.env.MTL_TEST_A
+            ? "0,10"
+            : (n % 2) + ",0") +
         ");commit;",
     );
-  for (const index of [0, 1, 2]) {
+  for (const index of multi ? [0, 1] : [0, 1, 2]) {
     const incoming = index === 1 && !process.env.MTL_TEST_A;
     const pay = transfer && index === 1;
     const label = pay ? "СЕРВЕР · PASSKEY" : "СЕРВЕР · ПРОСМОТР";
@@ -184,7 +197,7 @@ try {
         },
       },
     );
-    page.setDefaultTimeout(pay || destination ? 20000 : 8000);
+    page.setDefaultTimeout(multi || pay || destination ? 30000 : 8000);
     if (pay)
       page.on("response", (r) => {
         if (r.url().includes("/sign/")) console.log(r.url(), r.status());
@@ -202,6 +215,112 @@ try {
     if (process.env.MTL_SHOTS)
       await page.screenshot({ path: process.env.MTL_SHOTS + "/link.png" });
     assert.match(rid, /^[\w-]{32}$/);
+    if (multi) {
+      const ids = [String(owner + index), String(owner + index + 1)];
+      assert.equal(bot(rid, index, [{ rid, owner, action: "open" }]), "200");
+      const approve = { rid, owner, action: "approve_payment", ids };
+      if (!index) {
+        sql(
+          `insert into mymtlwalletbot(id,user_id,public_key,free_wallet,use_pin) values(${owner + 3},${owner},'${Keypair.random().publicKey()}',1,0);commit;`,
+        );
+        assert.equal(bot(rid, index, [approve]), "403");
+        sql(
+          `update mymtlwalletbot set need_delete=1 where id=${owner + 3};commit;`,
+        );
+      }
+      assert.equal(bot(rid, index, [approve]), "200");
+      await click("Завершить подключение");
+      await page.getByText("Устройство зарегистрировано").waitFor();
+      /** @param {string} action @param {string[]} expected */
+      async function grantsFor(action, expected) {
+        const response = page.waitForResponse((r) =>
+          r.url().endsWith("/wallets"),
+        );
+        await click(action);
+        const { wallets } = await (await response).json();
+        assert.deepEqual(
+          wallets.map(/** @param {{address:string}} w */ (w) => w.address),
+          expected,
+        );
+        for (const w of wallets) {
+          assert.deepEqual(w.capabilities, ["view", "payment"]);
+          assert.deepEqual(Object.keys(w).sort(), [
+            "address",
+            "capabilities",
+            "grantId",
+            "kind",
+            "version",
+          ]);
+        }
+        return wallets;
+      }
+      const wallets = await grantsFor(
+        "Войти с Passkey",
+        signers.slice(index, index + 2),
+      );
+      if (index) {
+        assert(revokeDesktop);
+        await revokeDesktop();
+        await grantsFor("Обновить", signers.slice(1));
+      }
+      for (const w of index ? wallets : wallets.slice(0, 1)) {
+        await page.getByLabel("Аккаунт").selectOption(w.grantId);
+        await click("Обновить баланс");
+        await page.getByText("Активы", { exact: true }).waitFor();
+        await click("Перевод");
+        await page
+          .getByRole("combobox", { name: "Актив" })
+          .selectOption("DEMO:" + addresses[0]);
+        assert.equal(await page.locator('option[value="native"]').count(), 0);
+        await page.getByLabel("Получатель").fill(addresses[0]);
+        await page.getByLabel("Сумма").fill("0.125");
+        await click("Подготовить");
+        await click("Подтвердить с Passkey");
+        await page.getByText("Платёж подписан").waitFor();
+        const tx = new Transaction(
+          await page.getByLabel("Подписанный XDR").inputValue(),
+          Networks.TESTNET,
+        );
+        assert.equal(tx.source, w.address);
+        assert.equal(tx.signatures.length, 1);
+        assert(
+          Keypair.fromPublicKey(w.address).verify(
+            tx.hash(),
+            tx.signatures[0].signature,
+          ),
+        );
+        await click("Отправить в Testnet");
+        const hash = Buffer.from(tx.hash()).toString("hex");
+        await page
+          .getByText("Подтверждено · " + hash, { exact: true })
+          .waitFor();
+        console.log(w.address, hash);
+        if (process.env.MTL_SHOTS)
+          await page.screenshot({
+            path: process.env.MTL_SHOTS + "/" + w.address + ".png",
+            fullPage: true,
+          });
+      }
+      if (!index) {
+        revokeDesktop = async () => {
+          const device = sql(
+            `set list on;select device_id from wallet_device_access where wallet_id=${owner};`,
+          ).match(/DEVICE_ID\s+([\w-]{32})/)?.[1];
+          assert.ok(device);
+          assert.equal(
+            bot(rid, index, [
+              { rid: device, owner, action: "revoke_grant", ids: [ids[1]] },
+            ]),
+            "200",
+          );
+          await grantsFor("Обновить", [signers[0]]);
+          await context.close();
+        };
+        continue;
+      }
+      await context.close();
+      continue;
+    }
     await click("Завершить подключение");
     await page.getByText(/Сначала подтвердите/).waitFor();
     assert.equal(bot(rid, index % 2), "200\n403\n403\n200\n409");
@@ -645,7 +764,7 @@ try {
       );
     }
     if (pay) {
-      assert.equal(addresses[1], process.env.TESTNET_SIGNER);
+      assert(signers.includes(addresses[1]));
       await click("Перевод");
       await page
         .getByRole("combobox", { name: "Актив" })
@@ -911,7 +1030,9 @@ try {
     await context.close();
   }
   console.log(
-    "Testnet: two devices, independent read grants, Passkey, session restore, logout, replay and revocation checks OK",
+    multi
+      ? "Testnet multi-payment OK"
+      : "Testnet: two devices, independent read grants, Passkey, session restore, logout, replay and revocation checks OK",
   );
 } finally {
   await browser.close();

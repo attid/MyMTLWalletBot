@@ -11,6 +11,7 @@ from pathlib import Path
 
 import httpx
 from fastapi import HTTPException, Request
+from free_wallet_rules import FREE_WALLET_LIMIT, free_payment_allowed
 from pydantic import BaseModel, ConfigDict, Field
 from stellar_sdk import (
     Account,
@@ -46,15 +47,17 @@ class Confirm(Ticket):
     credential: dict
 
 
-def canonical(raw, source):
+def canonical(raw, sources):
     try:
         envelope = TransactionEnvelope.from_xdr(raw, NETWORK)
         tx = envelope.transaction
+        source = tx.source.account_id
         (op,) = tx.operations
         end = tx.preconditions.time_bounds.max_time
         if (
             not isinstance(op, Payment)
-            or op.asset.is_native()
+            or source not in sources
+            or not free_payment_allowed(op)
             or op.asset.issuer == source
             or Decimal(op.amount) <= 0
             or op.destination.account_id == source
@@ -123,8 +126,10 @@ def access(cur, device, owner, source, grant):
         join mymtlwalletbot w on w.id=g.wallet_id
         where g.device_id=? and w.user_id=? and w.public_key=? and w.need_delete=0
         and w.free_wallet=1 and w.use_pin=0 and g.permission='payment'
+        and (select count(*) from mymtlwalletbot f where f.user_id=w.user_id
+             and f.free_wallet=1 and f.need_delete=0) <= ?
         and g.address_snapshot=w.public_key""",
-        (device, owner, source),
+        (device, owner, source, FREE_WALLET_LIMIT),
     )
     for wallet, version in cur.fetchall():
         if hashlib.sha256(f"{device}:{wallet}:{source}".encode()).hexdigest() == grant:
@@ -139,7 +144,20 @@ def payment_challenge(rid, device, grant, digest):
     )
 
 
-def install_payments(app, store, source, session, authorize):
+def load_signer(source, sources, directory=Path("/signing")):
+    if source not in sources:
+        raise HTTPException(403)
+    path = directory / ("seed" if len(sources) == 1 else source)
+    try:
+        signer = Keypair.from_secret(path.read_text().strip())
+    except (OSError, SdkError, ValueError):
+        raise HTTPException(503) from None
+    if signer.public_key != source:
+        raise HTTPException(403)
+    return signer
+
+
+def install_payments(app, store, sources, session, authorize):
     def limit(owner, action):
         key = f"payments:{owner}:{action}"
         n = store.incr(key)
@@ -151,7 +169,8 @@ def install_payments(app, store, source, session, authorize):
     @app.post("/v1/sign/prepare")
     def prepare(body: Prepare, request: Request):
         session(request)
-        tx = canonical(body.unsignedXdr, source)
+        tx = canonical(body.unsignedXdr, sources)
+        source = tx.transaction.source.account_id
         digest = tx.hash_hex()
         with transaction() as cur:
             key, device, owner = authorize(
@@ -190,7 +209,8 @@ def install_payments(app, store, source, session, authorize):
         saved, version, grant, item = json.loads(raw)
         if key != saved or item["requestId"] != body.requestId:
             raise HTTPException(403)
-        tx = canonical(item["finalXdr"], source)
+        tx = canonical(item["finalXdr"], sources)
+        source = tx.transaction.source.account_id
         if tx.hash_hex() != item["txHash"] or item["challenge"] != payment_challenge(
             body.requestId, device, grant, tx.hash_hex()
         ):
@@ -225,12 +245,7 @@ def install_payments(app, store, source, session, authorize):
                 "insert into wallet_payments(request_id,device_id,wallet_id,tx_hash) values(?,?,?,?)",
                 (body.requestId, device, version[0], tx.hash_hex()),
             )
-            try:
-                signer = Keypair.from_secret(Path("/signing/seed").read_text().strip())
-            except (OSError, SdkError, ValueError):
-                raise HTTPException(503) from None
-            if signer.public_key != source:
-                raise HTTPException(403)
+            signer = load_signer(source, sources)
             if time.time() >= item["expiresAt"]:
                 raise HTTPException(410)
             tx.sign(signer)

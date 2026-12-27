@@ -6,6 +6,8 @@ from pathlib import Path
 
 import firebirdsql
 from fastapi import HTTPException
+from free_wallet_rules import FREE_WALLET_LIMIT
+from stellar_sdk import Keypair
 
 SCHEMA = {
     "WALLET_DEVICE_INFO": "device_id varchar(32) primary key references wallet_devices, can_manage smallint default 0, created_at timestamp default current_timestamp, last_login timestamp",
@@ -51,21 +53,35 @@ def initialize():
                 cur.execute(f"create table {table} ({columns})")
 
 
+def signer_addresses():
+    raw = os.getenv("TESTNET_SIGNER")
+    if not raw:
+        return ()
+    addresses = tuple(Keypair.from_public_key(a).public_key for a in raw.split(","))
+    if len(set(addresses)) != len(addresses):
+        raise ValueError("Duplicate Testnet signer")
+    return addresses
+
+
 def wallets(cur, owner, lock=False):
     cur.execute(
         "select id,public_key,free_wallet,use_pin from mymtlwalletbot where user_id=? and need_delete=0"
         + (" with lock" if lock else ""),
         (owner,),
     )
+    rows = cur.fetchall()
+    signers = signer_addresses()
+    if sum(free == 1 for _, _, free, _ in rows) > FREE_WALLET_LIMIT:
+        signers = ()
     return {
         str(i): {
             "address": a,
             "inbox": free == 0 and pin == 10,
             "backup": free == 0 and pin == 10,
-            "payment": free == 1 and pin == 0 and a == os.getenv("TESTNET_SIGNER"),
+            "payment": free == 1 and pin == 0 and a in signers,
             "kind": "просмотр" if pin == 10 else "бесплатный" if free else "платный",
         }
-        for i, a, free, pin in cur.fetchall()
+        for i, a, free, pin in rows
         if a and a.startswith("G") and len(a) == 56
     }
 

@@ -56,12 +56,12 @@ def test_denied(case):
     if case == "malformed":
         raw = "invalid"
     with pytest.raises(HTTPException) as error:
-        payments.canonical(raw, TO if case == "wrong-source" else SOURCE)
+        payments.canonical(raw, (TO if case == "wrong-source" else SOURCE,))
     assert error.value.status_code == 422
 
 
 def test_network():
-    tx = payments.canonical(envelope().to_xdr(), SOURCE)
+    tx = payments.canonical(envelope().to_xdr(), (SOURCE,))
     tx.sign(KEY)
     signature = tx.signatures[0].signature
     KEY.verify(tx.hash(), signature)
@@ -103,3 +103,42 @@ def test_ledger(case, monkeypatch):
         assert error.value.status_code == {"sequence": 409, "offline": 503}.get(
             case, 403
         )
+
+
+def test_signer_isolation(tmp_path, monkeypatch):
+    from registry import signer_addresses
+
+    other = Keypair.random()
+    monkeypatch.setenv("TESTNET_SIGNER", SOURCE + "," + other.public_key)
+    sources = signer_addresses()
+    (tmp_path / "seed").write_text(KEY.secret)
+    assert payments.load_signer(SOURCE, (SOURCE,), tmp_path).public_key == SOURCE
+    with pytest.raises(HTTPException) as missing:
+        payments.load_signer(SOURCE, sources, tmp_path)
+    assert missing.value.status_code == 503
+    (tmp_path / SOURCE).write_text(other.secret)
+    with pytest.raises(HTTPException) as mismatch:
+        payments.load_signer(SOURCE, sources, tmp_path)
+    assert mismatch.value.status_code == 403
+    for key in (KEY, other):
+        (tmp_path / key.public_key).write_text(key.secret)
+        assert (
+            payments.load_signer(key.public_key, sources, tmp_path).public_key
+            == key.public_key
+        )
+    monkeypatch.setenv("TESTNET_SIGNER", SOURCE + "," + SOURCE)
+    with pytest.raises(ValueError):
+        signer_addresses()
+
+
+@pytest.mark.parametrize("device,source", [("desktop", SOURCE), ("mobile", TO)])
+def test_grant_cannot_follow_another_device_or_source(device, source):
+    import hashlib
+
+    cur = Mock()
+    cur.fetchall.return_value = [(7, 1)]
+    grant = hashlib.sha256(f"mobile:7:{SOURCE}".encode()).hexdigest()
+    assert payments.access(cur, "mobile", 123, SOURCE, grant) == [7, 1]
+    with pytest.raises(HTTPException) as error:
+        payments.access(cur, device, 123, source, grant)
+    assert error.value.status_code == 403

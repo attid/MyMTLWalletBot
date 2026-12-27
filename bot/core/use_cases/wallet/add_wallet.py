@@ -1,4 +1,5 @@
 from typing import Optional
+from core.domain.free_wallet_rules import ensure_free_wallet_slot
 from core.domain.entities import Wallet
 from core.interfaces.repositories import IWalletRepository
 
@@ -37,13 +38,8 @@ class AddWallet:
             ValueError: If wallet limit reached or validation fails.
         """
         if is_free:
-            # Check maximum free wallets rule.
-            # Logic from legacy db/requests.py: if result > 2 return False.
-            # This means if user has 0, 1, or 2 free wallets, they CAN adds another.
-            # So the max total free wallets is 3.
             count = await self.wallet_repo.count_free_wallets(user_id)
-            if count > 2:
-                raise ValueError("Maximum number of free wallets reached.")
+            ensure_free_wallet_slot(count)
 
         # Determine PIN state
         use_pin = 0

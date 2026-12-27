@@ -36,6 +36,7 @@ from other.config_reader import config
 from infrastructure.persistence.sqlalchemy_wallet_repository import (
     SqlAlchemyWalletRepository,
 )
+from core.domain.free_wallet_rules import free_payment_allowed, is_native_asset
 from core.use_cases.wallet.get_balance import GetWalletBalance
 from infrastructure.services.stellar_service import StellarService
 from infrastructure.services.horizon_pool import (
@@ -347,14 +348,6 @@ def _effective_operation_source(operation, transaction) -> Optional[str]:
     return _account_public_key(transaction.source)
 
 
-def _is_native_asset(asset) -> Optional[bool]:
-    """Return whether the asset is native XLM; None when it cannot be read."""
-    try:
-        return bool(asset.is_native())
-    except Exception:
-        return None
-
-
 def _validate_free_wallet_operation(
     operation, transaction, free_wallet_public_key: Optional[str]
 ) -> None:
@@ -379,7 +372,7 @@ def _validate_free_wallet_operation(
     # Existing guard: a free wallet never sends native XLM with Payment, even
     # when the payment names another operation source.
     if operation_type == "Payment":
-        if _is_native_asset(getattr(operation, "asset", None)) is not False:
+        if not free_payment_allowed(operation):
             raise FreeWalletPolicyError(
                 operation_type, "payment of native XLM is not allowed"
             )
@@ -394,7 +387,7 @@ def _validate_free_wallet_operation(
         # PathPaymentStrictSend/Receive spend send_asset, not dest_asset/path.
         spent_asset = getattr(operation, "send_asset", None)
 
-    is_native = _is_native_asset(spent_asset)
+    is_native = is_native_asset(spent_asset)
     if is_native is None:
         raise FreeWalletPolicyError(operation_type, "cannot determine the spent asset")
     if not is_native:

@@ -47,9 +47,10 @@ def mock_message_repo():
 
 
 @pytest.mark.asyncio
-async def test_add_wallet_success(mock_wallet_repo):
+@pytest.mark.parametrize("count", [0, 2])
+async def test_add_wallet_success(mock_wallet_repo, count):
     use_case = AddWallet(mock_wallet_repo)
-    mock_wallet_repo.count_free_wallets.return_value = 0
+    mock_wallet_repo.count_free_wallets.return_value = count
     mock_wallet_repo.create.return_value = Wallet(
         id=1, user_id=123, public_key="PUB", is_default=True, is_free=True
     )
@@ -75,6 +76,8 @@ async def test_add_wallet_limit_reached(mock_wallet_repo):
         await use_case.execute(
             user_id=123, public_key="PUB", secret_key="SEC", is_free=True
         )
+
+    mock_wallet_repo.create.assert_not_called()
 
 
 @pytest.mark.asyncio

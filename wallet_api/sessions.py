@@ -3,7 +3,6 @@
 import base64
 import hashlib
 import json
-import os
 import secrets
 from typing import Literal
 
@@ -17,7 +16,7 @@ from pydantic import BaseModel, ConfigDict, Field
 from webauthn import verify_authentication_response
 from webauthn.helpers.exceptions import WebAuthnException
 
-from registry import manage_locked, owner_epoch, transaction
+from registry import manage_locked, owner_epoch, signer_addresses, transaction
 
 COOKIE = "__Host-mtl"
 TTL = 900
@@ -196,11 +195,11 @@ def install(app, store):
     import inbox
 
     inbox.install(app, store, session, authorize)
-    signer = os.getenv("TESTNET_SIGNER")
-    if signer:
+    signers = signer_addresses()
+    if signers:
         from payments import install_payments
 
-        install_payments(app, store, signer, session, authorize)
+        install_payments(app, store, signers, session, authorize)
 
     @app.get("/v1/wallets")
     def wallets(request: Request):
@@ -312,12 +311,7 @@ def device_view(cur, owner, current):
 
 def capabilities(a, free, pin, permission, backup):
     result = ["view"]
-    if (
-        permission == "payment"
-        and free == 1
-        and pin == 0
-        and a == os.getenv("TESTNET_SIGNER")
-    ):
+    if permission == "payment" and free == 1 and pin == 0 and a in signer_addresses():
         result.append("payment")
     if pin == 10 and free == 0:
         if permission == "inbox":
