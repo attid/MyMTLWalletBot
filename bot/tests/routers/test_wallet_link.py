@@ -240,3 +240,50 @@ async def test_per_address_backup_consent(
     assert not approvals
     await click(next(k for k in buttons() if k.startswith(mode + ".")))
     assert approvals == [(expected, ["1", "2", "3"], ["2"], management)]
+
+
+@pytest.mark.asyncio
+async def test_mainnet_select_all_view_only(
+    mock_telegram, router_app_context, router_bot
+):
+    rid = "b" * 32
+    call = AsyncMock(
+        return_value={
+            "code": "934567",
+            "fingerprint": "a" * 64,
+            "label": "Phone",
+            "available": {
+                str(i): {
+                    "address": "G" + "A" * 55,
+                    "kind": "платный",
+                    "payment": True,
+                    "backup": True,
+                    "inbox": True,
+                }
+                for i in (1, 2)
+            },
+        }
+    )
+    dp = router_app_context.dispatcher
+    dp.include_router(make_router(call, mainnet=True))
+
+    async def feed(update):
+        await dp.feed_update(
+            router_bot, update, session=AsyncMock(), app_context=router_app_context
+        )
+
+    await feed(create_message_update(123, "/linkwallet " + rid))
+    assert "Mainnet" in str(get_telegram_request(mock_telegram, "sendMessage"))
+    await feed(create_callback_update(123, "wl:" + rid + ":all", 2))
+    markup = next(
+        r["data"]["reply_markup"]
+        for r in reversed(mock_telegram)
+        if "reply_markup" in r["data"]
+    )
+    assert ":approve" in markup
+    assert not any(
+        action in markup
+        for action in ("approve_payment", "approve_swap", "approve_inbox", "copy.")
+    )
+    await feed(create_callback_update(123, "wl:" + rid + ":approve", 3))
+    call.assert_awaited_with(rid, 123, "approve", ["1", "2"])

@@ -32,7 +32,7 @@ internal class BackupExport(private val activity: Activity) {
             }
             val fields = runCatching { JSONArray(box) }.getOrNull()
             if (pending != null || box.length >= 1024 || fields?.length() != 6 ||
-                fields.optString(0) != "testnet-v1" || fields.optString(1) != "backup") {
+                fields.optString(0) != (if (BuildConfig.TESTNET) "testnet-v1" else "stellar-v1") || fields.optString(1) != "backup") {
                 respond("error")
                 return@addWebMessageListener
             }

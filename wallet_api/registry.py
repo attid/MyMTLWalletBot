@@ -1,4 +1,4 @@
-"""Disposable Testnet Firebird schema. No production DSN or private wallet fields."""
+"""Testnet sandbox or restricted Mainnet view. Never initialize production tables."""
 
 import os
 from contextlib import contextmanager
@@ -6,8 +6,11 @@ from pathlib import Path
 
 import firebirdsql
 from fastapi import HTTPException
-from free_wallet_rules import FREE_WALLET_LIMIT
 from stellar_sdk import Keypair
+
+from web_origin import MAINNET, NETWORK
+
+WALLETS = "wallet_public_accounts" if MAINNET else "mymtlwalletbot"
 
 SCHEMA = {
     "WALLET_BACKUP_ACCESS": "device_id varchar(32),wallet_id integer,primary key(device_id,wallet_id)",
@@ -27,9 +30,12 @@ SCHEMA = {
 @contextmanager
 def transaction():
     db = firebirdsql.connect(
-        host="firebird",
-        database="/var/lib/firebird/data/wallet_testnet.fdb",
-        user="SYSDBA",
+        host=os.environ["WALLET_DB_HOST"] if MAINNET else "firebird",
+        port=int(os.getenv("WALLET_DB_PORT", "3050")) if MAINNET else 3050,
+        database=os.environ["WALLET_DB_NAME"]
+        if MAINNET
+        else "/var/lib/firebird/data/wallet_testnet.fdb",
+        user="MTL_WALLET_VIEW" if MAINNET else "SYSDBA",
         password=Path("/run/secrets/db_password").read_text().strip(),
         charset="UTF8",
     )
@@ -44,6 +50,14 @@ def transaction():
 
 
 def initialize():
+    if MAINNET:
+        with transaction() as cur:
+            cur.execute("select id, wallet_label from wallet_public_accounts where 1=0")
+            cur.execute(
+                "select device_id from wallet_devices where network=? rows 1",
+                (NETWORK,),
+            )
+        return
     for table, columns in SCHEMA.items():
         with transaction() as cur:
             cur.execute(
@@ -54,6 +68,8 @@ def initialize():
 
 
 def signer_addresses():
+    if MAINNET:
+        return ()
     raw = os.getenv("TESTNET_SIGNER")
     if not raw:
         return ()
@@ -65,19 +81,22 @@ def signer_addresses():
 
 def wallets(cur, owner, lock=False):
     cur.execute(
-        "select id,public_key,free_wallet,use_pin from mymtlwalletbot where user_id=? and need_delete=0"
-        + (" with lock" if lock else ""),
+        f"select id,public_key,free_wallet,use_pin from {WALLETS} where user_id=? and need_delete=0"
+        + (" with lock" if lock and not MAINNET else ""),
         (owner,),
     )
     rows = cur.fetchall()
     signers = signer_addresses()
-    if sum(free == 1 for _, _, free, _ in rows) > FREE_WALLET_LIMIT:
-        signers = ()
+    if signers:
+        from free_wallet_rules import FREE_WALLET_LIMIT
+
+        if sum(free == 1 for _, _, free, _ in rows) > FREE_WALLET_LIMIT:
+            signers = ()
     return {
         str(i): {
             "address": a,
-            "inbox": free == 0 and pin == 10,
-            "backup": free == 0 and pin == 10,
+            "inbox": not MAINNET and free == 0 and pin == 10,
+            "backup": not MAINNET and free == 0 and pin == 10,
             "payment": free == 1 and pin == 0 and a in signers,
             "kind": "просмотр" if pin == 10 else "бесплатный" if free else "платный",
         }
@@ -106,7 +125,7 @@ def commit_grants(rid, device, record, cred):
                 record["fingerprint"],
                 record["key"],
                 record["label"],
-                "testnet",
+                NETWORK,
             ),
         )
         cur.execute(
@@ -162,9 +181,9 @@ def manage_locked(cur, owner, action, device, ids):
         """select d.device_id,d.label,d.thumbprint,g.wallet_id,g.address_snapshot
        from wallet_devices d left join wallet_device_access g on
        d.device_id=g.device_id and g.permission in ('view','payment','inbox','pay_swap')
-       where d.owner_id=? and d.network='testnet' and d.revoked_at is null
+       where d.owner_id=? and d.network=? and d.revoked_at is null
        order by d.device_id,g.wallet_id""",
-        (owner,),
+        (owner, NETWORK),
     )
     devices = {}
     for key, label, thumb, wallet, address in cur.fetchall():

@@ -129,6 +129,7 @@
   "kb_get_cheque": "Cash the cheque",
   "kb_get_free": "Create a free account",
   "kb_get_invoice_buy": "Buy",
+  "kb_open_pwa": "Open in MTL Wallet",
   "kb_get_key": "Get Private Key",
   "kb_have_key": "I have a key",
   "kb_in": "Deposit from another network",

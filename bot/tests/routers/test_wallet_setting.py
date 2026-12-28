@@ -56,13 +56,20 @@ def dp(mock_session, router_app_context):
 
 
 @pytest.mark.asyncio
-async def test_cmd_wallet_setting(mock_telegram, dp, mock_session, mock_app_context):
+@pytest.mark.parametrize("test_mode", [False, True])
+async def test_cmd_wallet_setting(
+    mock_telegram, dp, mock_session, mock_app_context, monkeypatch, test_mode
+):
     """Test WalletSetting main menu"""
+    from other.config_reader import config
+
+    monkeypatch.setattr(config, "test_mode", test_mode)
     user_id = 123
     bot = mock_app_context.bot
 
     mock_wallet = MagicMock(spec=Wallet)
     mock_wallet.is_free = True
+    mock_wallet.public_key = "G" + "A" * 55
     mock_repo = MagicMock(spec=IWalletRepository)
     mock_repo.get_default_wallet = AsyncMock(return_value=mock_wallet)
     mock_app_context.repository_factory.get_wallet_repository.return_value = mock_repo
@@ -91,6 +98,10 @@ async def test_cmd_wallet_setting(mock_telegram, dp, mock_session, mock_app_cont
     sent = [r for r in mock_telegram if r["method"] == "sendMessage"]
     assert len(sent) == 1
     assert "wallet_setting_msg" in sent[0]["data"]["text"]
+    assert (
+        f"https://app.eurmtl.me/#watch={mock_wallet.public_key}"
+        in sent[0]["data"]["reply_markup"]
+    ) is (not test_mode)
     assert "BuyAddress" in sent[0]["data"]["reply_markup"]
     assert "SealedBoxMenu" in sent[0]["data"]["reply_markup"]
 

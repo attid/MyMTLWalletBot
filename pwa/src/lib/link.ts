@@ -2,7 +2,9 @@ import { isTestnet } from "./stellar-network";
 import { Keypair, Networks, Transaction } from "@stellar/stellar-sdk/base";
 import { check, review, PaymentError } from "./domain";
 import { get, update } from "idb-keyval";
-const storage = "testnet-installation-v1";
+export const linkNetwork = isTestnet ? "testnet" : "mainnet";
+const domain = "mtl-" + linkNetwork;
+const storage = linkNetwork + "-installation-v1";
 type Binding = { key: CryptoKey; device: string; count: number };
 export const encode = (bytes: ArrayBuffer) =>
   btoa(String.fromCharCode(...new Uint8Array(bytes)))
@@ -14,7 +16,7 @@ export const decode = (s: string) =>
     c.charCodeAt(0),
   );
 export async function available() {
-  if (!isTestnet) return false;
+  if (!isTestnet && location.origin !== "https://app.eurmtl.me") return false;
   if (
     location.protocol !== "https:" ||
     import.meta.env?.VITE_ANDROID === "1" ||
@@ -30,7 +32,8 @@ export async function available() {
   if (!r.ok) return false;
   const caps = await r.json();
   return (
-    caps.network === "testnet" &&
+    caps.network === linkNetwork &&
+    (isTestnet || caps.signing === false) &&
     caps.linking === true &&
     caps.origin === location.origin &&
     caps.rpId === location.hostname
@@ -42,7 +45,10 @@ async function request(path: string, data: object) {
     method: "POST",
     redirect: "error",
     credentials: "omit",
-    headers: { "Content-Type": "application/json", "X-MTL-Client": "testnet" },
+    headers: {
+      "Content-Type": "application/json",
+      "X-MTL-Client": linkNetwork,
+    },
     body: JSON.stringify(data),
   });
   if (!r.ok) throw Error(String(r.status));
@@ -119,7 +125,7 @@ export async function startLink(label: string) {
     async finish() {
       const { state, challenge, device, count } = await request("status", {
         rid,
-        proof: await prove("mtl-testnet.status." + rid),
+        proof: await prove(domain + ".status." + rid),
       });
       if (state !== "approved") throw Error(state);
       check(
@@ -131,7 +137,10 @@ export async function startLink(label: string) {
       const c = (await navigator.credentials.create({
         publicKey: {
           challenge: decode(challenge),
-          rp: { name: "MTL Testnet", id: location.hostname },
+          rp: {
+            name: isTestnet ? "MTL Testnet" : "MTL Wallet",
+            id: location.hostname,
+          },
           user: { id: decode(rid), name: label, displayName: label },
           pubKeyCredParams: [
             { type: "public-key", alg: -7 },
@@ -153,7 +162,7 @@ export async function startLink(label: string) {
         },
       };
       const proof = await prove(
-        "mtl-testnet.finish." + rid + "." + challenge + "." + rawId,
+        domain + ".finish." + rid + "." + challenge + "." + rawId,
       );
       try {
         await update<Installation>(storage, (value) => {
@@ -197,6 +206,7 @@ export async function startLink(label: string) {
 export type Grant = {
   grantId: string;
   address: string;
+  name?: string;
   kind: "free" | "paid" | "watch";
   capabilities: string[];
   version: number;
@@ -213,7 +223,7 @@ export async function api(
     cache: "no-store",
     headers: {
       "Content-Type": "application/json",
-      "X-MTL-Client": "testnet",
+      "X-MTL-Client": linkNetwork,
       ...headers,
     },
     body: body ? JSON.stringify(body) : undefined,
@@ -257,7 +267,7 @@ export async function signRequest(
       { name: "ECDSA", hash: "SHA-256" },
       binding.key,
       new TextEncoder().encode(
-        ["mtl-testnet", action, binding.device, nonce].join("."),
+        [domain, action, binding.device, nonce].join("."),
       ),
     ),
   );
@@ -311,14 +321,22 @@ export async function session(action: "wallets" | "logout") {
     await api("session/logout", {}, headers);
     return { wallets: [], expiresIn: 0, canManage: false };
   }
-  return (await api("wallets", undefined, headers)) as {
+  const result = (await api("wallets", undefined, headers)) as {
     wallets: Grant[];
     expiresIn: number;
     canManage: boolean;
   };
+  if (!isTestnet)
+    check(
+      result.wallets.every(
+        (g) => g.capabilities.length === 1 && g.capabilities[0] === "view",
+      ),
+    );
+  return result;
 }
 export const alias = (g: Grant) =>
   localStorage.getItem("alias/" + g.grantId) ||
+  g.name ||
   { free: "Бесплатный", paid: "Платный", watch: "Наблюдение" }[g.kind];
 export function renameGrant(g: Grant, name: string) {
   localStorage.setItem("alias/" + g.grantId, name.trim().slice(0, 32));

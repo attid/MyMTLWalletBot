@@ -244,7 +244,7 @@
     font-weight: 600;
   }
   input[type="checkbox"] {
-    accent-color: #10625f;
+    accent-color: light-dark(#10625f, #82eed6);
   }
   fieldset:has(h3) {
     padding: 12px;
@@ -256,7 +256,7 @@
     min-width: 0;
     display: grid;
     gap: 10px;
-    background: #eef6f7;
+    background: light-dark(#eef6f7, #243849);
     border-radius: 14px;
   }
   code {

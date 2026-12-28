@@ -162,6 +162,8 @@ function decode(raw: string) {
       source: tx.source,
       sequence: tx.sequence,
       fee: tx.fee,
+      feeXlm: (Number(tx.fee) / 10000000).toFixed(7),
+      highFee: BigInt(tx.fee) > 100000n,
       note,
       operations,
       expires: end

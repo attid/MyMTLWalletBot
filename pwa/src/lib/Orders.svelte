@@ -1,4 +1,5 @@
 <script lang="ts">
+  import Market from "./Market.svelte";
   import { onMount } from "svelte";
   import { orders, prepareOrder, type Order, type OrderDraft } from "./orders";
   import { balance, checkNewEntry } from "./network";
@@ -170,6 +171,7 @@
         placeholder="1,25 или 5/4"
       />
     </label>
+    {#key sell + ":" + buy}<Market {sell} {buy} {amount} bind:price />{/key}
     <p>
       {previous
         ? "Количество заменит оставшийся объём ордера."
@@ -223,7 +225,7 @@
     padding: 12px;
     border-radius: 12px;
     border: 1px solid #d6e1e5;
-    background: white;
+    background: light-dark(white, #192938);
     color: inherit;
   }
   button {
@@ -239,12 +241,12 @@
     cursor: default;
   }
   .light {
-    background: #e1efee;
-    color: #115953;
+    background: light-dark(#e1efee, #24474c);
+    color: light-dark(#115953, #82eed6);
   }
   .danger {
-    color: #923b32;
-    background: #fff1ee;
+    color: light-dark(#923b32, #ffb4b4);
+    background: light-dark(#fff1ee, #582c36);
   }
   .order {
     padding: 16px 0;
@@ -266,7 +268,7 @@
   }
   p,
   small {
-    color: #516779;
+    color: light-dark(#516779, #b2c4d6);
     font-size: 14px;
   }
   code {
@@ -276,8 +278,8 @@
     margin: 8px 0 14px;
   }
   [role="alert"] {
-    background: #fff1ce;
-    color: #583500;
+    background: light-dark(#fff1ce, #553e1a);
+    color: light-dark(#583500, #eff6ff);
     padding: 12px;
     border-radius: 12px;
   }

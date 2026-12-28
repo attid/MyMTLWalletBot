@@ -167,7 +167,13 @@ try {
   });
   await page.getByLabel("Пароль копии").fill(recovery);
   await click("Проверить файл");
+
   await expect(page.getByText(/Копия проверена\. Храните/)).toBeVisible();
+  await page.evaluate(() => {
+    window.dispatchEvent(new Event("mtl-lock"));
+  });
+  await expect(password).toBeVisible();
+  await expect(page.getByText("Подписать", { exact: true })).toHaveCount(0);
   assert.equal(
     await page.evaluate(
       async () => (await navigator.serviceWorker.getRegistrations()).length,

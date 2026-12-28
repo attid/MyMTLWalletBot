@@ -14,9 +14,9 @@ const payer = key(),
   second = key(),
   dest = key().publicKey(),
   token = new Asset("TEST", dest);
-function builder() {
+function builder(fee = "100") {
   return new TransactionBuilder(new Account(payer.publicKey(), "88"), {
-    fee: "100",
+    fee,
     networkPassphrase: Networks.TESTNET,
   }).setTimeout(180);
 }
@@ -24,6 +24,15 @@ const payment = Operation.payment({
   destination: dest,
   asset: Asset.native(),
   amount: "0.0000001",
+});
+test("warn above 0.01 XLM total fee", () => {
+  const view = (fee: string) =>
+    inspectXdr(
+      builder(fee).addOperation(payment).build().toXDR(),
+      payer.publicKey(),
+    );
+  expect(view("100000").highFee).toBe(false);
+  expect(view("100001")).toMatchObject({ feeXlm: "0.0100001", highFee: true });
 });
 test("add a second signature, binding both sources, memo and issuer", () => {
   const tx = builder()

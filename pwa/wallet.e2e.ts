@@ -223,7 +223,9 @@ test("asset selection, history and decoded review", async ({ page }) => {
   await page.getByLabel("Тестовый секрет").fill(k.secret());
   await click("Импорт ключа");
   await click("Обновить баланс");
-  await expect(page.getByText("USD · 2")).toBeVisible();
+  await expect(
+    page.locator(".coin b").filter({ hasText: /^USD\s+2/ }),
+  ).toBeVisible();
   await expect(
     page.getByRole("button", { name: "Управление активами" }),
   ).toHaveCount(0);
@@ -398,8 +400,12 @@ test("upgrade a watched address from a matching backup only", async ({
   }
   await expect(page.getByText("ЛОКАЛЬНЫЙ · ЗАКРЫТ")).toBeVisible();
   await page.reload();
-  await expect(page.locator("option:checked")).toContainText("Накопления");
-  await expect(page.locator("select option")).toHaveCount(1);
+  await expect(
+    page.getByLabel("Аккаунт", { exact: true }).locator("option:checked"),
+  ).toContainText("Накопления");
+  await expect(
+    page.getByLabel("Аккаунт", { exact: true }).locator("option"),
+  ).toHaveCount(1);
   await page.getByLabel("Локальный пароль").fill(pass);
   await click("Открыть");
   await expect(page.getByRole("button", { name: "Перевод" })).toBeVisible();

@@ -50,7 +50,7 @@
 </script>
 
 <div>
-  <b>Общий вход</b>
+  <b>Один пароль для нескольких кошельков</b>
   <p>
     {group.joined ? "Кошелёк в группе." : "Кошелёк открывается отдельно."} Один пароль
     приложения открывает выбранные кошельки в этом браузере. У каждого остаётся свой
@@ -137,14 +137,14 @@
 
 <style>
   div {
-    background: #f2f7f8;
+    background: light-dark(#f2f7f8, #243849);
     border-radius: 16px;
     padding: 16px;
     margin: 16px 0;
     font-size: 14px;
   }
   p {
-    color: #425b69;
+    color: light-dark(#425b69, #b2c4d6);
     margin: 7px 0;
   }
   label {
@@ -160,11 +160,11 @@
     border-radius: 12px;
     padding: 12px;
     margin-top: 7px;
-    background: white;
-    color: #152e40;
+    background: light-dark(white, #192938);
+    color: light-dark(#152e40, #eff6ff);
   }
   button {
-    color: #106761;
+    color: light-dark(#106761, #82eed6);
     font-weight: 650;
     cursor: pointer;
   }

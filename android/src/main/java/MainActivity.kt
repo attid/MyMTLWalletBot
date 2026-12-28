@@ -148,6 +148,9 @@ class MainActivity : Activity() {
 
     override fun onStop() {
         biometric.cancel()
+        if (loaded && wallet.url == HOME) {
+            wallet.evaluateJavascript("window.dispatchEvent(new Event('mtl-lock'))", null)
+        }
         super.onStop()
     }
 

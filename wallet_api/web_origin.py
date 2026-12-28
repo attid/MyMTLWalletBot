@@ -30,3 +30,22 @@ ORIGIN, RP_ID = validate(
     os.environ.get("WALLET_RP_ID"),
 )
 HOST = urlsplit(ORIGIN).netloc
+
+
+def check_network(network: str) -> str:
+    if network == "mainnet":
+        if (
+            ORIGIN != "https://app.eurmtl.me"
+            or os.getenv("WALLET_MAINNET_READONLY") != "1"
+            or os.getenv("TESTNET_SIGNER")
+        ):
+            raise ValueError(
+                "Mainnet requires the production origin and read-only mode"
+            )
+    elif network != "testnet" or RP_ID == "app.eurmtl.me":
+        raise ValueError("Invalid network or Testnet origin")
+    return network
+
+
+NETWORK = check_network(os.environ.get("WALLET_NETWORK", ""))
+MAINNET = NETWORK == "mainnet"

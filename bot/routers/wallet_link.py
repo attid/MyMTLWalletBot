@@ -1,4 +1,4 @@
-"""Explicitly gated Testnet pairing. Only public wallet labels reach Telegram."""
+"""Explicitly gated device pairing. Only public wallet labels reach Telegram."""
 
 import secrets
 import ssl
@@ -68,8 +68,9 @@ async def exchange(
             return await result.json()
 
 
-def make_router(call: Exchange = exchange) -> Router:
-    router = Router(name="testnet-link")
+def make_router(call: Exchange = exchange, *, mainnet: bool = False) -> Router:
+    network = "Mainnet" if mainnet else "Testnet"
+    router = Router(name=network.lower() + "-link")
     router.message.filter(F.chat.type == "private")
 
     async def render(
@@ -86,7 +87,9 @@ def make_router(call: Exchange = exchange) -> Router:
             info = await call(rid, user, "open", [])
             available = info["available"]
             selected.intersection_update(available)
-            eligible = {i for i in selected if available[i].get("backup")}
+            eligible = {
+                i for i in selected if not mainnet and available[i].get("backup")
+            }
             backups = set(data.get("link_backups", []))
             management = bool(data.get("link_management"))
             token = data.get("link_backup_token")
@@ -106,6 +109,12 @@ def make_router(call: Exchange = exchange) -> Router:
                     "swap": "approve_swap",
                 }[mode]
             elif (backups or management) and action.startswith("approve"):
+                return
+            if mainnet and action in (
+                "approve_payment",
+                "approve_swap",
+                "approve_inbox",
+            ):
                 return
             if action in (
                 "approve",
@@ -176,7 +185,7 @@ def make_router(call: Exchange = exchange) -> Router:
                         i,
                     )
                 ]
-                if i in selected and v.get("backup"):
+                if not mainnet and i in selected and v.get("backup"):
                     row.append(
                         button(f"{'☑' if i in backups else '☐'} Копии", "copy." + i)
                     )
@@ -202,7 +211,7 @@ def make_router(call: Exchange = exchange) -> Router:
                         )
                     ]
                 )
-                if all(available[i].get("inbox") for i in selected):
+                if not mainnet and all(available[i].get("inbox") for i in selected):
                     buttons.append(
                         [
                             button(
@@ -213,7 +222,7 @@ def make_router(call: Exchange = exchange) -> Router:
                             )
                         ]
                     )
-                if all(available[i].get("payment") for i in selected):
+                if not mainnet and all(available[i].get("payment") for i in selected):
                     buttons.append(
                         [
                             button(
@@ -235,7 +244,7 @@ def make_router(call: Exchange = exchange) -> Router:
             await send_message(
                 session,
                 user,
-                f"Testnet · Выберите кошельки\n{info['label']} · {info['fingerprint'][:12]}\nСверьте код {info['code']} на своём устройстве. Если запрос чужой, отмените."
+                f"{network} · Выберите кошельки\n{info['label']} · {info['fingerprint'][:12]}\nСверьте код {info['code']} на своём устройстве. Если запрос чужой, отмените."
                 + (
                     "\nУстройство сможет видеть все подключения и отзывать их доступ с подтверждением Passkey."
                     if management
@@ -273,7 +282,7 @@ def make_router(call: Exchange = exchange) -> Router:
             await send_message(
                 session,
                 user,
-                "Скопируйте команду из MTL Testnet.",
+                f"Скопируйте команду из MTL Wallet ({network}).",
                 app_context=app_context,
             )
             return
@@ -331,7 +340,7 @@ def make_router(call: Exchange = exchange) -> Router:
                 if mode == "detail" and device in rows:
                     item = rows[device]
                     label = f"{item['label']} · {item['fingerprint']}"
-                    text = f"Testnet · {label}\nВыберите кошелёк для отзыва или отключите устройство целиком."
+                    text = f"{network} · {label}\nВыберите кошелёк для отзыва или отключите устройство целиком."
                     entries = list(item["grants"].items())
                     for key, address in entries[page : page + 8]:
                         add(
@@ -349,7 +358,7 @@ def make_router(call: Exchange = exchange) -> Router:
                     add("Все устройства", None)
                 else:
                     mode = "list"
-                    text = f"Testnet · Устройства ({len(rows)})\nВыберите устройство для управления доступом."
+                    text = f"{network} · Устройства ({len(rows)})\nВыберите устройство для управления доступом."
                     entries = list(rows.items())
                     for key, item in entries[page : page + 8]:
                         add(
@@ -418,6 +427,9 @@ def make_router(call: Exchange = exchange) -> Router:
         await state.update_data(device_menu=None, device_choices=[])
         await devices(session, user, state, app_context, choices[int(parts[2])])
 
+    if mainnet:
+        return router
+
     @router.message(Command("pwapay", "pwastatus", "pwacancel"))
     async def inbox_command(
         message: types.Message,
@@ -436,7 +448,7 @@ def make_router(call: Exchange = exchange) -> Router:
                 if len(args) == 3:
                     result = await call("", user, "create_request", args)
                     rid = result["requestId"]
-                    text = f"Testnet · {args[2]} XLM\nЗаявка создана на 5 минут. В MTL Wallet откройте «На подпись».\n\n/pwastatus {rid}\n/pwacancel {rid}"
+                    text = f"{network} · {args[2]} XLM\nЗаявка создана на 5 минут. В MTL Wallet откройте «На подпись».\n\n/pwastatus {rid}\n/pwacancel {rid}"
             elif len(args) == 1 and len(args[0]) == 32:
                 action = (
                     "cancel_request"
@@ -453,7 +465,7 @@ def make_router(call: Exchange = exchange) -> Router:
                     "rejected": "Отклонено",
                     "unknown": "Проверьте результат в Horizon перед повтором",
                 }
-                text = f"Testnet · {status[result['state']]}\n{result['txHash']}"
+                text = f"{network} · {status[result['state']]}\n{result['txHash']}"
             else:
                 text = f"/{command.command} идентификатор_заявки"
         except (aiohttp.ClientError, OSError, TimeoutError):

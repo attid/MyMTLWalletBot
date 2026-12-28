@@ -1,4 +1,4 @@
-"""Public Testnet interface. Only the device service accesses the registry."""
+"""Public wallet interface. Only the device service accesses the registry."""
 
 import os
 import ssl
@@ -7,12 +7,11 @@ import httpx
 from fastapi import FastAPI, Request
 from fastapi.responses import JSONResponse
 
-from web_origin import HOST, ORIGIN, RP_ID
+from web_origin import HOST, ORIGIN, RP_ID, check_network
 
 
 def create_app(network: str) -> FastAPI:
-    if network != "testnet":
-        raise ValueError("WALLET_NETWORK must be testnet")
+    check_network(network)
 
     api = FastAPI(
         docs_url=None, redoc_url=None, openapi_url=None, redirect_slashes=False
@@ -30,6 +29,8 @@ def create_app(network: str) -> FastAPI:
     paths.update(
         "/v1/backups/" + a for a in ("options", "finish", "recover", "download")
     )
+    if network == "mainnet":
+        paths = {path for path in paths if path.startswith("/v1/link/")}
     paths.update("/v1/devices/" + a for a in ("options", "finish"))
     paths.update("/v1/session/" + a for a in ("start", "finish", "challenge", "logout"))
     if signing:
@@ -44,7 +45,7 @@ def create_app(network: str) -> FastAPI:
             if (
                 headers.get("origin") != ORIGIN
                 or headers.get("content-type") != "application/json"
-                or headers.get("x-mtl-client") != "testnet"
+                or headers.get("x-mtl-client") != network
             ):
                 return JSONResponse(
                     {"code": "forbidden"},
@@ -84,6 +85,10 @@ def create_app(network: str) -> FastAPI:
             if path not in paths and path != "/v1/wallets":
                 return JSONResponse({"code": "missing"}, status_code=404)
             headers = {"Content-Type": "application/json"}
+            if network == "mainnet" and path == "/v1/link/start":
+                headers["X-Wallet-Client-IP"] = request.headers.get(
+                    "x-wallet-client-ip", ""
+                )
             for name in ("x-mtl-proof", "x-mtl-nonce"):
                 if name in request.headers:
                     headers[name] = request.headers[name]

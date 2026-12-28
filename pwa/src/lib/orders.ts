@@ -69,7 +69,18 @@ function priceText(n: number, d: number) {
   if (scaled % BigInt(d) !== 0n) return n + "/" + d;
   return amountText(scaled / BigInt(d));
 }
-function amountText(v: bigint) {
+export function orderProceeds(
+  quantity: bigint,
+  price: ReturnType<typeof ratio>,
+) {
+  const expected = (quantity * BigInt(price.n)) / BigInt(price.d);
+  requireFunds(
+    expected > 0n && expected <= 9223372036854775807n,
+    "Проверьте сумму и цену. Объём покупки выходит за пределы Stellar.",
+  );
+  return expected;
+}
+export function amountText(v: bigint) {
   return (
     String(v / 10000000n) +
     "." +
@@ -161,11 +172,7 @@ export function buildOrder(
       quantity > 0n && quantity <= 9223372036854775807n,
       "Введите положительное количество для продажи.",
     );
-    const expected = (quantity * BigInt(price.n)) / BigInt(price.d);
-    requireFunds(
-      expected > 0n && expected <= 9223372036854775807n,
-      "Проверьте сумму и цену. Объём покупки выходит за пределы Stellar.",
-    );
+    const expected = orderProceeds(quantity, price);
     estimate = amountText(expected) + " " + buying.code;
     if (previous)
       requireFunds(

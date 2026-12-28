@@ -1,4 +1,5 @@
 <script lang="ts">
+  import { isTestnet } from "./stellar-network";
   import Devices from "./Devices.svelte";
   let management = $state(false),
     rights = $state("");
@@ -6,6 +7,7 @@
   import { PaymentError } from "./domain";
 
   import {
+    linkNetwork,
     available,
     recoverLink,
     existing,
@@ -88,7 +90,8 @@
     }
   }
   let storageWarning = $state("");
-  let enabled = $state(false),
+  let checked = $state(false),
+    enabled = $state(false),
     opened = $state(false),
     label = $state("Мой компьютер"),
     busy = $state(false),
@@ -108,13 +111,13 @@
     };
     document.addEventListener("visibilitychange", visible);
     if (typeof BroadcastChannel !== "undefined") {
-      channel = new BroadcastChannel("mtl-testnet-session");
+      channel = new BroadcastChannel("mtl-" + linkNetwork + "-session");
       channel.onmessage = () => void clear();
     }
     void available()
       .then(async (ok) => {
         if (ok) {
-          cloud = true;
+          cloud = isTestnet;
           try {
             await recoverLink();
           } catch {
@@ -133,7 +136,8 @@
           }
         }
       })
-      .catch(() => {});
+      .catch(() => {})
+      .finally(() => (checked = true));
     return () => {
       revision++;
       clearTimeout(timer);
@@ -173,6 +177,12 @@
   }
 </script>
 
+{#if show && checked && !enabled && !isTestnet}
+  <p>
+    Импорт списка из Telegram сейчас недоступен. Можно добавить публичный адрес
+    вручную.
+  </p>
+{/if}
 {#if show && storageWarning}<p role="alert">{storageWarning}</p>{/if}
 {#if enabled && (show || count)}
   <section>
@@ -203,7 +213,7 @@
         <button disabled={waiting} onclick={() => access("login")}>
           Войти с Passkey
         </button>
-        {#if disconnected}<button
+        {#if disconnected || (!isTestnet && show)}<button
             disabled={waiting}
             onclick={() => {
               opened = true;
@@ -215,7 +225,9 @@
       {/if}
       {#if message}<p role="alert">{message}</p>{/if}
     {:else if !opened}<button onclick={() => (opened = true)}>
-        Подключить Telegram
+        {isTestnet
+          ? "Подключить Telegram"
+          : "Импортировать кошельки из Telegram"}
       </button>
     {:else}
       <h2>Подключение устройства</h2>
@@ -225,8 +237,9 @@
         </p>{/if}
       {#if pending}
         <p>
-          Отправьте команду в личный чат с тестовым ботом. Срок действия — 2
-          минуты.
+          Отправьте команду в личный чат с {isTestnet
+            ? "тестовым ботом"
+            : "ботом MTL"}. Срок действия — 2 минуты.
         </p>
         <code>/linkwallet {pending.rid}</code>
         <button
@@ -271,7 +284,7 @@
 
 <style>
   section {
-    background: white;
+    background: light-dark(white, #192938);
     padding: 18px;
     border-radius: 18px;
     margin: 12px 0;
@@ -282,7 +295,7 @@
     width: 100%;
     box-sizing: border-box;
     padding: 10px;
-    background: #eef4f4;
+    background: light-dark(#eef4f4, #243849);
     border: 0;
     border-radius: 8px;
     font: inherit;
@@ -299,7 +312,7 @@
     font-weight: 600;
   }
   p {
-    color: #516779;
+    color: light-dark(#516779, #b2c4d6);
     font-size: 14px;
   }
   strong {
@@ -317,8 +330,8 @@
     font-size: 14px;
   }
   .bar button {
-    background: #e1efee;
-    color: #12615e;
+    background: light-dark(#e1efee, #24474c);
+    color: light-dark(#12615e, #82eed6);
     margin: 0;
     padding: 10px 8px;
   }

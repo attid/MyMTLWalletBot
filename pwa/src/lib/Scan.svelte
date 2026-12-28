@@ -144,8 +144,8 @@
     max-height: 320px;
   }
   button {
-    background: #e1efee;
-    color: #115953;
+    background: light-dark(#e1efee, #24474c);
+    color: light-dark(#115953, #82eed6);
     border: 0;
     border-radius: 12px;
     padding: 12px;

@@ -1,8 +1,78 @@
+x-wallet-env: &wallet-env
+  WALLET_NETWORK: mainnet
+  WALLET_MAINNET_READONLY: "1"
+  WALLET_ORIGIN: https://app.eurmtl.me
+  WALLET_RP_ID: app.eurmtl.me
+
+x-wallet-service: &wallet-service
+  image: ghcr.io/attid/mmwb-wallet-api:latest
+  profiles: [wallet-api]
+  restart: unless-stopped
+  read_only: true
+  cap_drop: [ALL]
+  security_opt: [no-new-privileges:true]
+
+x-wallet-link: &wallet-link
+  <<: *wallet-service
+  depends_on: [wallet-redis]
+  secrets: [db_password, wallet_redis_password]
+  command: ["uvicorn","link:factory","--factory","--host","0.0.0.0","--port","8443","--no-access-log","--ssl-certfile","/tls/cert.pem","--ssl-keyfile","/tls/key.pem","--ssl-ca-certs","/tls/ca.pem","--ssl-cert-reqs","2"]
+
+x-wallet-db: &wallet-db
+  <<: *wallet-env
+  WALLET_DB_HOST: "${WALLET_DB_HOST:-}"
+  WALLET_DB_PORT: "${WALLET_DB_PORT:-3050}"
+  WALLET_DB_NAME: "${WALLET_DB_NAME:-}"
+
 services:
+  wallet-api:
+    <<: *wallet-service
+    environment:
+      <<: *wallet-env
+      WALLET_LINKING: "${WALLET_LINKING:-0}"
+    networks: [wallet-edge, wallet-device]
+    depends_on: [link-device]
+    volumes: ["${WALLET_TLS_DIR:-/etc/mmwb/wallet}/device/client:/tls:ro"]
+
+  link-device:
+    <<: *wallet-link
+    networks: [wallet-device, wallet-data, wallet-db]
+    environment:
+      <<: *wallet-db
+      LINK_ROLE: device
+    volumes: ["${WALLET_TLS_DIR:-/etc/mmwb/wallet}/device/server:/tls:ro"]
+
+  link-telegram:
+    <<: *wallet-link
+    networks: [wallet-telegram, wallet-data, wallet-db]
+    environment:
+      <<: *wallet-db
+      LINK_ROLE: telegram
+    volumes: ["${WALLET_TLS_DIR:-/etc/mmwb/wallet}/telegram/server:/tls:ro"]
+
+  wallet-redis:
+    image: redis:7-alpine
+    profiles: [wallet-api]
+    restart: unless-stopped
+    networks: [wallet-data]
+    user: "10001:10001"
+    secrets: [wallet_redis_password]
+    entrypoint: ["/bin/sh", "-ec"]
+    command:
+      - |
+        password=$$(cat /run/secrets/wallet_redis_password)
+        test "$${#password}" = 64
+        case "$$password" in *[!0-9a-f]*) exit 1;; esac
+        printf 'requirepass %s\n' "$$password" | redis-server - --save "" --appendonly no
+
+
   pwa:
-    profiles: [pwa]
+    profiles: [pwa, wallet-api]
+    networks: [wallet-static, wallet-edge]
     image: ghcr.io/attid/mmwb-pwa:latest
     environment:
+      WALLET_LINKING: "${WALLET_LINKING:-0}"
+      WALLET_TRUSTED_PROXY: "${WALLET_TRUSTED_PROXY:-127.0.0.1}"
       WALLET_ORIGIN: "${WALLET_ORIGIN:-https://app.eurmtl.me}"
     ports: ["127.0.0.1:8080:8080"]
     read_only: true
@@ -11,9 +81,12 @@ services:
     security_opt: [no-new-privileges:true]
 
   bot:
+    networks: [default, wallet-telegram]
     build: .
     restart: always
     environment:
+      - WALLET_LINKING=${WALLET_LINKING:-0}
+      - WALLET_MAINNET_READONLY=1
       # === Bot Identity ===
       # Telegram Bot Token (from @BotFather)
       - BOT_TOKEN=123456:ABC-DEF1234ghIkl-zyx57W2v1u123ew11
@@ -86,6 +159,7 @@ services:
       - WEBAPP_URL=https://webapp.example.com
 
     volumes:
+      - ${WALLET_BOT_TLS:-wallet-client-empty}:/run/wallet-link:ro
       - ./logs:/app/logs
       - ./data:/app/data
     depends_on:
@@ -115,3 +189,19 @@ services:
 
 volumes:
   redis_data:
+
+  wallet-client-empty:
+
+networks:
+  wallet-edge: {internal: true}
+  wallet-device: {internal: true}
+  wallet-telegram: {internal: true}
+  wallet-data: {internal: true}
+  wallet-static: {}
+  wallet-db: {}
+
+secrets:
+  wallet_redis_password:
+    file: "${WALLET_REDIS_PASSWORD_FILE:-/etc/mmwb/wallet/redis_password}"
+  db_password:
+    file: "${WALLET_DB_PASSWORD_FILE:-/etc/mmwb/wallet/db_password}"

@@ -8,10 +8,13 @@ dependencies {
 
 val testnetCode = providers.gradleProperty("testnetVersionCode").orElse("1").get().toInt()
 
+val walletMode = "testnet"
 android {
+    buildFeatures { buildConfig = true }
     namespace = "io.github.attid.mtl.testnet"
     compileSdk = 36
     defaultConfig {
+        buildConfigField("boolean", "TESTNET", (walletMode == "testnet").toString())
         minSdk = 30
         targetSdk = 36
         versionCode = testnetCode
@@ -23,7 +26,7 @@ android {
 val buildWallet = tasks.register<Exec>("buildWallet") {
     workingDir("../pwa")
     environment("VITE_ANDROID", "1")
-    commandLine("pnpm", "exec", "vite", "build", "--mode", "testnet")
+    commandLine("pnpm", "exec", "vite", "build", "--mode", walletMode)
 }
 
 val packageWallet = tasks.register<Sync>("packageWallet") {

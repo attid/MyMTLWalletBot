@@ -31,7 +31,7 @@ jobs:
 
     steps:
       - name: Checkout
-        uses: actions/checkout@v5
+        uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5
 
       - name: Run gitleaks
         uses: docker://zricethezav/gitleaks:v8.24.2
@@ -43,18 +43,18 @@ jobs:
 
     steps:
       - name: Checkout
-        uses: actions/checkout@v5
+        uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5
 
       - name: Setup Python
-        uses: actions/setup-python@v6
+        uses: actions/setup-python@ece7cb06caefa5fff74198d8649806c4678c61a1 # v6
         with:
           python-version: "3.12"
 
       - name: Setup uv
-        uses: astral-sh/setup-uv@v7
+        uses: astral-sh/setup-uv@37802adc94f370d6bfd71619e3f0bf239e1f3b78 # v7
 
       - name: Setup just
-        uses: taiki-e/install-action@just
+        uses: taiki-e/install-action@d48787785cf9b909edfea8985f37cd2b12f09e4e # just
 
       - name: Install system dependencies
         run: sudo apt-get update && sudo apt-get install -y libzbar0
@@ -68,18 +68,18 @@ jobs:
 
     steps:
       - name: Checkout
-        uses: actions/checkout@v5
+        uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5
 
       - name: Setup Python
-        uses: actions/setup-python@v6
+        uses: actions/setup-python@ece7cb06caefa5fff74198d8649806c4678c61a1 # v6
         with:
           python-version: "3.12"
 
       - name: Setup uv
-        uses: astral-sh/setup-uv@v7
+        uses: astral-sh/setup-uv@37802adc94f370d6bfd71619e3f0bf239e1f3b78 # v7
 
       - name: Setup just
-        uses: taiki-e/install-action@just
+        uses: taiki-e/install-action@d48787785cf9b909edfea8985f37cd2b12f09e4e # just
 
       - name: Install system dependencies
         run: sudo apt-get update && sudo apt-get install -y libzbar0
@@ -87,12 +87,27 @@ jobs:
       - name: Run E2E smoke gate
         run: just test-e2e-smoke
 
+  wallet-api-check:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5
+      - uses: astral-sh/setup-uv@37802adc94f370d6bfd71619e3f0bf239e1f3b78 # v7
+      - working-directory: wallet_api
+        run: |
+          uv lock --check
+          uv export --frozen --no-dev --no-emit-project --no-header | diff - requirements.txt
+          uv run --locked ruff check
+          uv run --locked ruff format --check
+          WALLET_LINKING=0 WALLET_NETWORK=testnet uv run --locked pytest -q
+      - run: docker compose --profile wallet-api config --quiet
+
   publish-images:
     if: github.event_name == 'push' && github.ref == 'refs/heads/main'
     needs:
       - secrets-scan
       - check
       - e2e-smoke
+      - wallet-api-check
     runs-on: ubuntu-latest
     permissions:
       contents: read
@@ -108,6 +123,11 @@ jobs:
             file: Dockerfile
             image: ghcr.io/attid/mmwb:latest
             cache_scope: mmwb-bot
+          - name: wallet-api
+            context: ./wallet_api
+            file: Dockerfile.wallet-api
+            image: ghcr.io/attid/mmwb-wallet-api:latest
+            cache_scope: mmwb-wallet-api
           - name: webapp
             file: Dockerfile.webapp
             image: ghcr.io/attid/mmwb-webapp:latest
@@ -116,35 +136,37 @@ jobs:
     name: Publish ${{ matrix.name }} image
     steps:
       - name: Checkout
-        uses: actions/checkout@v5
+        uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5
 
       - name: Set image revision
         run: echo "GIT_COMMIT=${GITHUB_SHA::7}" >> "$GITHUB_ENV"
 
       - name: Set up Docker Buildx
-        uses: docker/setup-buildx-action@v4
+        uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069 # v4
 
       - name: Log in to GitHub Container Registry
-        uses: docker/login-action@v4
+        uses: docker/login-action@8aa5831fb8d48d8f76594c7ddde61ae58019f550 # v4
         with:
           registry: ghcr.io
           username: ${{ github.actor }}
           password: ${{ secrets.GITHUB_TOKEN }}
 
       - name: Build and push ${{ matrix.name }} image
-        uses: docker/build-push-action@v7
+        uses: docker/build-push-action@c3c9e263c25d99ce0380d002d59b67737d91b0dc # v7
         with:
-          context: .
+          context: ${{ matrix.context || '.' }}
           file: ${{ matrix.file }}
           push: true
-          tags: ${{ matrix.image }}
+          tags: |
+            ${{ matrix.image }}
+            ${{ matrix.image }}-${{ github.sha }}
           build-args: |
             GIT_COMMIT=${{ env.GIT_COMMIT }}
           cache-from: type=gha,scope=${{ matrix.cache_scope }}
           cache-to: type=gha,mode=max,scope=${{ matrix.cache_scope }}
 
   notify-telegram:
-    # One message per push: publish-images is a matrix (bot, webapp), so the
+    # One message per push: publish-images is a matrix (bot, webapp, wallet-api), so the
     # notification lives here and runs only after every image is published.
     if: github.event_name == 'push' && github.ref == 'refs/heads/main'
     needs:

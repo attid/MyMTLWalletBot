@@ -58,9 +58,32 @@
   let orderDraft = $state<OrderDraft>();
   import Updates from "../lib/Updates.svelte";
   import { onMount } from "svelte";
+  import Pool from "../lib/Pool.svelte";
+  let theme = $state("system"),
+    telegram = $state(false),
+    choosing = $state(!isTestnet);
+  function applyTheme(value: string) {
+    theme = value;
+    document.documentElement.dataset.theme = value;
+    try {
+      w.setTheme(value);
+    } catch {}
+  }
+  function fromTelegram(address = "") {
+    choosing = false;
+    telegram = true;
+    navigate("Добавить");
+    mode = "Наблюдение";
+    to = address;
+  }
   let incomingLink = $state("");
   onMount(() => {
     if (import.meta.env.VITE_ANDROID !== "1") return;
+    const stop = () => {
+      if (a) lock();
+      else navigate("Добавить");
+    };
+    window.addEventListener("mtl-lock", stop);
     const host = window as Window & { mtlLink?: string };
     const receive = () => {
       const link = host.mtlLink;
@@ -70,7 +93,10 @@
     };
     window.addEventListener("mtl-link", receive);
     receive();
-    return () => window.removeEventListener("mtl-link", receive);
+    return () => {
+      window.removeEventListener("mtl-link", receive);
+      window.removeEventListener("mtl-lock", stop);
+    };
   });
   import Cloud from "../lib/Cloud.svelte";
   let restoring = $state(false);
@@ -85,7 +111,9 @@
   let grants = $state<Grant[]>([]),
     remote = $state<Grant>();
   let canPay = $derived(
-    remote?.kind === "free" && remote.capabilities.includes("payment"),
+    isTestnet &&
+      remote?.kind === "free" &&
+      remote.capabilities.includes("payment"),
   );
   async function change(rows: Grant[], focus: boolean) {
     grants = rows;
@@ -310,6 +338,7 @@
       invoice = result;
   }
   function navigate(next: string) {
+    if (next !== "Добавить") telegram = false;
     requesting = false;
     requestAsset = "native";
     requestAmount = requestMemo = "";
@@ -435,8 +464,20 @@
     document.addEventListener("visibilitychange", update);
     update();
     void run(async () => {
+      try {
+        applyTheme(w.theme());
+      } catch {}
       accounts = w.list();
-      if (accounts.length) await select(accounts[0]);
+      const target = /^#watch=(G[A-Z2-7]{55})$/.exec(location.hash)?.[1];
+      if (target && !isTestnet) {
+        window.history.replaceState(
+          window.history.state,
+          "",
+          location.pathname,
+        );
+        if (accounts.includes(target)) await select(target);
+        else fromTelegram(target);
+      } else if (accounts.length) await select(accounts[0]);
       else screen = "Добавить";
     });
     w.supportsDevice()
@@ -589,7 +630,9 @@
     await select(id);
     status = verified
       ? "Кошелёк восстановлен. Копия проверена."
-      : "Кошелёк добавлен. Откройте его и нажмите «Сделать копию».";
+      : !w.generated(id)
+        ? "Ключ импортирован на устройство."
+        : "Кошелёк добавлен. Откройте его и нажмите «Сделать копию».";
   }
   function short(id: string) {
     return id.slice(0, 6) + "…" + id.slice(-6);
@@ -645,7 +688,17 @@
 />
 <main>
   <header>
-    <b><i>M</i> MTL Wallet</b>{#if nextBuild}<button
+    <b><img class="brand" src="/mark.svg" alt="" />MTL Wallet</b>
+    <select
+      class="theme"
+      aria-label="Тема"
+      value={theme}
+      onchange={(e) => applyTheme(e.currentTarget.value)}
+    >
+      <option value="system">Системная</option><option value="dark">
+        Тёмная
+      </option><option value="light">Светлая</option>
+    </select>{#if nextBuild}<button
         class="update-link"
         disabled={updating}
         onclick={() => document.querySelector("footer")?.scrollIntoView()}
@@ -674,7 +727,7 @@
       </aside>
     {/if}
     {#if a}
-      <nav>
+      <nav class="dock">
         {#each ["Кошельки", "История", "Настройки"] as item}
           <button
             class={{
@@ -719,23 +772,19 @@
     {#if !online}<aside>
         Нет сети · доступны сохранённые данные и локальная подпись
       </aside>{/if}
-    {#if a && !watch && screen === "Кошельки" && (!verified || persistent === false)}
+    {#if a && !watch && screen === "Кошельки" && w.generated(a) && !verified}
       <aside>
-        {#if persistent === false}Постоянное хранение данных не подтверждено.
-        {/if}
-        {#if !verified}Сохраните и проверьте резервную копию вне приложения. Без
-          неё при очистке данных можно потерять доступ к кошельку.{:else}Храните
-          файл копии и его пароль вне приложения.{/if}
+        Сохраните копию нового кошелька вне приложения. {#if persistent === false}{"Постоянное хранение данных не подтверждено."}{/if}
       </aside>
     {/if}
     <div role="status">{busy ? "Подождите…" : status}</div>
-    {#if isTestnet}<Link
-        bind:registered
-        bind:cloud
-        bind:linking
-        show={(!restoring && screen === "Добавить") || screen === "Настройки"}
-        {change}
-      />{/if}
+    <Link
+      bind:registered
+      bind:cloud
+      bind:linking
+      show={(!restoring && screen === "Добавить") || screen === "Настройки"}
+      {change}
+    />
     {#if cloud && screen === "Добавить" && !attaching}<Cloud
         bind:restoring
         {w}
@@ -769,69 +818,123 @@
               </p>
             {/if}
           {/if}
-          <nav class="modes">
-            {#each attaching ? modes.slice(1, 3) : modes as m}<button
-                class={{ active: mode === m }}
+          {#if !attaching && choosing}
+            {#if !a}<p>
+                Создайте кошелёк или подключите существующий. Для просмотра
+                баланса достаточно публичного адреса.
+              </p>{/if}
+            <button class="tg" onclick={() => fromTelegram()}>
+              Ввести адрес из Telegram вручную
+            </button>
+            {#each modes as choice, index}
+              <button
+                class="choice"
                 onclick={() => {
-                  mode = m;
+                  navigate("Добавить");
                   to = "";
-                  navigate(screen);
+                  mode = choice;
+                  choosing = false;
                 }}
               >
-                {m}
-              </button>{/each}
-          </nav>
-          {#if mode === "Наблюдение"}
-            <label>
-              Публичный адрес<input
-                placeholder="G…"
-                aria-label="Наблюдение"
-                bind:value={to}
-              />
-            </label>
-            <p>Можно смотреть баланс без права подписи.</p>
+                {[
+                  "Создать новый кошелёк",
+                  "Ввести приватный ключ",
+                  "Восстановить из файла",
+                  "Наблюдать за адресом",
+                ][index]}<span aria-hidden="true">›</span>
+              </button>
+            {/each}
           {:else}
-            {#if mode === "Импорт"}<label>
-                {isTestnet ? "Тестовый секрет" : "Секретный ключ"}<input
-                  placeholder="S…"
-                  type="password"
-                  bind:value={secret}
+            {#if telegram}
+              <p>
+                В боте выберите кошелёк → Настройки → Открыть в MTL Wallet. Или
+                вставьте публичный адрес из бота ниже.
+              </p>
+              <p>
+                Сверьте адрес с ботом перед добавлением. Для подписи выберите
+                «Добавить ключ» после подключения. Для каждого кошелька
+                повторите эти шаги.
+              </p>
+            {/if}
+            {#if !isTestnet && !attaching}
+              <button
+                class="secondary"
+                onclick={() => {
+                  navigate("Добавить");
+                  to = "";
+                  telegram = false;
+                  choosing = true;
+                }}
+              >
+                ← Другие способы
+              </button>
+            {:else}
+              <nav class="modes">
+                {#each attaching ? modes.slice(1, 3) : modes as m}<button
+                    class={{ active: mode === m }}
+                    onclick={() => {
+                      telegram = false;
+                      mode = m;
+                      to = "";
+                      navigate(screen);
+                    }}
+                  >
+                    {m}
+                  </button>{/each}
+              </nav>
+            {/if}
+            {#if mode === "Наблюдение"}
+              <label>
+                Публичный адрес<input
+                  placeholder="G…"
+                  aria-label="Наблюдение"
+                  bind:value={to}
                 />
               </label>
-            {:else if mode === "Из копии"}
-              <label>Файл<input type="file" bind:files /></label>
+              <p>Можно смотреть баланс без права подписи.</p>
+            {:else}
+              {#if mode === "Импорт"}<label>
+                  {isTestnet ? "Тестовый секрет" : "Секретный ключ"}<input
+                    placeholder="S…"
+                    type="password"
+                    bind:value={secret}
+                  />
+                </label>
+              {:else if mode === "Из копии"}
+                <label>Файл<input type="file" bind:files /></label>
+                <label>
+                  Пароль копии<input type="password" bind:value={recovery} />
+                </label>
+                <p>
+                  Задайте новый пароль для этого устройства. Он должен
+                  отличаться от пароля копии.
+                </p>
+              {:else}<p>
+                  Ключ хранится в этом браузере. После создания скачайте копию
+                  на случай очистки данных.
+                </p>{/if}
               <label>
-                Пароль копии<input type="password" bind:value={recovery} />
+                Локальный пароль · от 12 символов<input
+                  type="password"
+                  bind:value={password}
+                />
               </label>
-              <p>
-                Задайте новый пароль для этого устройства. Он должен отличаться
-                от пароля копии.
-              </p>
-            {:else}<p>
-                Ключ хранится в этом браузере. После создания скачайте копию на
-                случай очистки данных.
-              </p>{/if}
-            <label>
-              Локальный пароль · от 12 символов<input
-                type="password"
-                bind:value={password}
-              />
-            </label>
+            {/if}
+            <button
+              disabled={(mode === "Импорт" && !secret) ||
+                (mode === "Из копии" && !files?.length)}
+              onclick={() => run(add)}
+            >
+              {attaching
+                ? "Сохранить ключ на устройстве"
+                : [
+                    "Создать кошелёк",
+                    "Импорт ключа",
+                    "Восстановить с новым локальным паролем",
+                    "Наблюдать",
+                  ][modes.indexOf(mode)]}
+            </button>
           {/if}
-          <button
-            disabled={(mode === "Импорт" && !secret) ||
-              (mode === "Из копии" && !files?.length)}
-            onclick={() => run(add)}
-          >
-            {attaching
-              ? "Сохранить ключ на устройстве"
-              : [
-                  "Создать кошелёк",
-                  "Импорт ключа",
-                  "Восстановить с новым локальным паролем",
-                  "Наблюдать",
-                ][modes.indexOf(mode)]}
-          </button>
           {#if attaching}<button
               class="secondary"
               onclick={() => navigate("Кошельки")}
@@ -866,6 +969,9 @@
         <button
           onclick={() => {
             lock();
+            choosing = !isTestnet;
+            telegram = false;
+            to = "";
             mode = "Создать";
             navigate("Добавить");
           }}
@@ -961,7 +1067,9 @@
           </button>
           <div class="actions">
             <button onclick={() => navigate("Получить")}>
-              Получить
+              <svg aria-hidden="true" viewBox="0 0 24 24">
+                <path d="M18 6 6 18M6 7v11h11" />
+              </svg>Получить
             </button>{#if ready || canPay}<button
                 onclick={() => {
                   if (canPay) {
@@ -974,23 +1082,35 @@
                   navigate("Перевод");
                 }}
               >
-                Перевод
+                <svg aria-hidden="true" viewBox="0 0 24 24">
+                  <path d="M6 18 18 6M7 6h11v11" />
+                </svg>Перевод
               </button>
               {#if canSwap}<button onclick={() => run(openSwap)}>
-                  Обмен
+                  <svg aria-hidden="true" viewBox="0 0 24 24">
+                    <path d="M3 8h18l-5-5M21 16H3l5 5" />
+                  </svg>Обмен
                 </button>{/if}
               <button onclick={() => navigate("Подписать")}>
-                Подписать
+                <svg aria-hidden="true" viewBox="0 0 24 24">
+                  <path d="m4 16 12-12 4 4-12 12H4z" />
+                </svg>Подписать
               </button>{/if}
-            <button onclick={() => navigate("Ордера")}>Ордера</button>
-            <button onclick={() => run(openMtlap)}>MTLAP</button>
-            {#if canManageAssets}<button onclick={() => run(openTrust)}>
-                Управление активами
-              </button>{/if}
+            <button onclick={() => navigate("Ордера")}>
+              <svg aria-hidden="true" viewBox="0 0 24 24">
+                <path d="M5 19v-8M12 19V4M19 19V8" />
+              </svg>Ордера
+            </button>
+            <button onclick={() => run(openMtlap)}>
+              <svg aria-hidden="true" viewBox="0 0 24 24">
+                <path d="M3 18V6l9 10 9-10v12" />
+              </svg>MTLAP
+            </button>
           </div>
         </article>
         {#if common}<p>
-            Общий вход · {group.members.length} · автоблокировка через {Math.min(
+            Один пароль · кошельков в группе — {group.members.length} · автоблокировка
+            через {Math.min(
               seconds,
               ...group.members.map((id) => w.timeout(id)),
             )} с
@@ -1020,21 +1140,50 @@
         {:else if !remote && telegramWatch}
           <p>Telegram · наблюдение. Подпись · это устройство.</p>
         {/if}
-        {#if assets.length}
+        {#if assets.length || canManageAssets}
           <section>
-            <h2>Активы</h2>
+            <div class="assetHead">
+              <h2>Активы</h2>
+              {#if canManageAssets}<button
+                  class="secondary"
+                  aria-label="Управление активами"
+                  onclick={() => run(openTrust)}
+                >
+                  Управление активами
+                </button>{/if}
+            </div>
             {#each assets as item}
-              <div class="line">
-                <b>{item.code} · {item.value}</b>
-                {#if item.issuer}{@render identity(
-                    item.id.startsWith("pool/") ? "Пул" : "Эмитент",
-                    item.issuer,
-                  )}{:else}Нативный актив Stellar{/if}
-                {#if !item.transfer}<small>Недоступно для перевода</small>{/if}
+              <div class="coin">
+                <span
+                  class="symbol"
+                  style:background={"hsl(" +
+                    item.code.charCodeAt(0) * 37 +
+                    " 58% 36%)"}
+                >
+                  {item.id.startsWith("pool/")
+                    ? "◉"
+                    : item.code === "XLM"
+                      ? "✦"
+                      : item.code.slice(0, 2)}
+                </span>
+                <div>
+                  <b>
+                    {#if item.id.startsWith("pool/") && item.issuer}<Pool
+                        id={item.issuer}
+                      />{:else}{item.code}{/if} <span>{item.value}</span>
+                  </b>
+                  {#if item.issuer}{@render identity(
+                      item.id.startsWith("pool/") ? "Пул" : "Эмитент",
+                      item.issuer,
+                    )}{:else}Stellar{/if}
+                  {#if !item.transfer && !item.id.startsWith("pool/")}<small>
+                      Недоступно для перевода
+                    </small>{/if}
+                </div>
               </div>
             {/each}
           </section>{/if}
-        {#if ready}
+        {#if ready && (verified || w.generated(a))}
           <div class="backup">
             <span>
               {verified ? "✓ Копия проверена" : "Копия не проверена"}
@@ -1660,7 +1809,10 @@
                 Источник отличается от подписанта. Проверьте, чьи средства
                 расходует каждая операция.
               </p>{/if}
-            <p>Комиссия до {envelope.fee} stroop</p>
+            <p>Комиссия до {envelope.feeXlm} XLM ({envelope.fee} stroop)</p>
+            {#if envelope.highFee}<aside role="alert">
+                Высокая комиссия. Проверьте сумму перед подписанием.
+              </aside>{/if}
             <p>Номер транзакции · {envelope.sequence}</p>
             <p>Срок · {envelope.expires}</p>
             <p>Memo · <bdi>{envelope.note}</bdi></p>
@@ -1687,6 +1839,15 @@
                 onclick={() =>
                   run(async () => {
                     const current = envelope!;
+                    if (
+                      current.highFee &&
+                      !window.confirm(
+                        "Подписать транзакцию с комиссией до " +
+                          current.feeXlm +
+                          " XLM?",
+                      )
+                    )
+                      return;
                     if (orderDraft?.previous) {
                       await currentOrder(a, orderDraft.previous);
                       if (envelope !== current || !canManageAssets) return;
@@ -1924,7 +2085,7 @@
       {#if !ready && !watch && screen !== "Получить"}
         <section>
           {#if group.joined && !personal}
-            <b>Общий вход · {group.members.length}</b>
+            <b>Один пароль · кошельков в группе — {group.members.length}</b>
             <label>
               Пароль приложения<input type="password" bind:value={password} />
             </label>
@@ -1941,7 +2102,7 @@
               Локальный пароль<input type="password" bind:value={password} />
             </label>
             <button onclick={() => run(() => unlock())}>Открыть</button>
-            {#if !verified}<button
+            {#if !verified && w.generated(a)}<button
                 class="secondary"
                 onclick={() =>
                   run(async () => {
@@ -2002,8 +2163,8 @@
 <style>
   :global(body) {
     margin: 0;
-    color: #152e40;
-    background: #f2f5f8;
+    color: light-dark(#152e40, #eff6ff);
+    background: light-dark(#f2f5f8, #0d1824);
     font: 16px/1.5 system-ui;
   }
   main {
@@ -2040,18 +2201,11 @@
     font-size: 22px;
     letter-spacing: -0.6px;
   }
-  i,
   strong,
   small {
     font-style: normal;
     font-weight: 750;
     letter-spacing: 1px;
-  }
-  i {
-    background: #143f49;
-    color: #adf7dc;
-    padding: 4px 11px;
-    border-radius: 12px;
   }
   strong {
     color: #804406;
@@ -2069,17 +2223,15 @@
   section,
   article {
     padding: clamp(18px, 5vw, 34px);
-    background: white;
+    background: light-dark(white, #192938);
     border-radius: 24px;
     margin: 16px 0;
     box-shadow: 0 5px 20px #13364608;
   }
   article {
     color: white;
-    background:
-      radial-gradient(circle at 87% 12%, #fff0af 0 6%, transparent 6.2%),
-      linear-gradient(145deg, transparent 63%, #226066 63% 75%, #194951 75%),
-      linear-gradient(45deg, #123443, #227a77);
+    text-align: center;
+    background: linear-gradient(135deg, #10334a, #135766);
   }
   h1,
   h2 {
@@ -2107,7 +2259,7 @@
   a[download] {
     display: block;
     margin: 16px 0;
-    color: #00675f;
+    color: light-dark(#00675f, #82eed6);
   }
   img {
     width: 210px;
@@ -2117,7 +2269,7 @@
   }
   p,
   footer {
-    color: #516779;
+    color: light-dark(#516779, #b2c4d6);
     font-size: 14px;
   }
   footer {
@@ -2146,7 +2298,7 @@
     border-radius: 12px;
     border: 1px solid #d6e1e5;
     margin: 4px 0;
-    background: white;
+    background: light-dark(white, #192938);
     color: inherit;
   }
   input,
@@ -2183,20 +2335,20 @@
     gap: 4px;
   }
   nav button {
-    color: #365565;
+    color: light-dark(#365565, #b2c4d6);
     background: transparent;
     padding: 10px clamp(4px, 2vw, 10px);
     font-size: clamp(12px, 3.5vw, 14px);
   }
   nav .active {
-    background: #d6f1e8;
-    color: #114c44;
+    background: light-dark(#d6f1e8, #22534f);
+    color: light-dark(#114c44, #82eed6);
   }
   [role="status"]:not(:empty),
   aside {
     position: sticky;
     top: 0;
-    background: #fff1cb;
+    background: light-dark(#fff1cb, #553e1a);
     padding: 14px;
     border-radius: 12px;
   }
@@ -2221,7 +2373,7 @@
   }
   section summary,
   time {
-    color: #516779;
+    color: light-dark(#516779, #b2c4d6);
   }
   article time {
     color: #c4ede5;
@@ -2229,12 +2381,12 @@
   article .refresh {
     background: transparent;
     color: #c4ede5;
-    text-decoration: underline;
+    text-decoration: none;
     font-size: 12px;
     padding: 3px 0;
   }
   article details {
-    margin: 6px 0;
+    margin: 0;
   }
   .actions,
   .backup,
@@ -2249,27 +2401,32 @@
     overflow-wrap: anywhere;
   }
   .actions {
-    flex-wrap: wrap;
+    display: grid;
+    grid-template-columns: repeat(3, minmax(0, 1fr));
+    align-items: stretch;
+    margin-top: 14px;
   }
   .actions button {
-    flex: 1;
-  }
-  .actions button:first-child {
-    background: white;
+    background: #ffffff18;
+    color: white;
+    padding: 10px 4px;
+    margin: 0;
+    overflow-wrap: normal;
+    font-size: 13px;
   }
   .backup {
     font-size: 14px;
     padding: 5px 12px;
     border-radius: 16px;
-    background: #e1efee;
+    background: light-dark(#e1efee, #24474c);
   }
   .backup button {
     background: none;
-    color: #12615e;
+    color: light-dark(#12615e, #82eed6);
     padding: 9px 0;
   }
   .incoming b {
-    color: #097456;
+    color: light-dark(#097456, #82eed6);
   }
   .payment {
     flex-wrap: wrap;
@@ -2278,8 +2435,8 @@
     display: block;
   }
   .secondary {
-    background: #e1efee;
-    color: #12615e;
+    background: light-dark(#e1efee, #24474c);
+    color: light-dark(#12615e, #82eed6);
   }
   @media (max-width: 540px) {
     .modes {
@@ -2294,5 +2451,134 @@
     font-weight: 650;
     max-width: 75%;
     margin-bottom: 4px;
+  }
+
+  :global(html) {
+    color-scheme: light dark;
+  }
+  :global(html[data-theme="dark"]) {
+    color-scheme: dark;
+  }
+  :global(html[data-theme="light"]) {
+    color-scheme: light;
+  }
+  main {
+    padding-bottom: calc(94px + env(safe-area-inset-bottom));
+  }
+  header {
+    flex-wrap: wrap;
+    font-size: 18px;
+  }
+  .brand {
+    width: 34px;
+  }
+  .theme {
+    width: auto;
+    font-size: 13px;
+    padding: 8px;
+  }
+  .choice {
+    display: flex;
+    justify-content: space-between;
+    align-items: center;
+    width: 100%;
+    background: light-dark(#e8f2f6, #273c50);
+    color: inherit;
+    padding: 14px;
+    text-align: left;
+  }
+  .choice span {
+    font-size: 20px;
+  }
+  .tg {
+    background: #12699e;
+    width: 100%;
+  }
+  .dock {
+    position: fixed;
+    z-index: 5;
+    bottom: env(safe-area-inset-bottom);
+    left: 50%;
+    transform: translateX(-50%);
+    width: min(92%, 640px);
+    box-sizing: border-box;
+    padding: 6px;
+    border-radius: 20px;
+    background: light-dark(#fff, #1e3042);
+    box-shadow: 0 4px 28px #041a3433;
+  }
+  .dock button {
+    flex: auto;
+  }
+  .actions svg {
+    display: block;
+    width: 22px;
+    margin: 0 auto 5px;
+    fill: none;
+    stroke: currentColor;
+    stroke-width: 1.7;
+    stroke-linejoin: round;
+    stroke-linecap: round;
+  }
+  .assetHead {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    flex-wrap: wrap;
+  }
+  .assetHead button {
+    font-size: 12px;
+    padding: 8px;
+  }
+  .coin {
+    display: grid;
+    grid-template-columns: 40px minmax(0, 1fr);
+    gap: 12px;
+    align-items: start;
+    padding: 13px 0;
+    font-size: 13px;
+  }
+  .coin + .coin {
+    border-top: 1px solid #8299ae38;
+  }
+  .symbol {
+    display: grid;
+    place-items: center;
+    border-radius: 50%;
+    aspect-ratio: 1;
+    color: #fff;
+    font-weight: 700;
+    font-size: 16px;
+  }
+  .coin b {
+    font-size: 16px;
+    flex-wrap: wrap;
+    gap: 4px;
+  }
+  .coin b span {
+    margin-left: auto;
+    font-variant-numeric: tabular-nums;
+  }
+  .coin summary {
+    padding: 0;
+  }
+  .row select {
+    min-width: 0;
+  }
+  article h1 {
+    font-variant-numeric: tabular-nums;
+    font-size: clamp(26px, 7.6vw, 38px);
+  }
+  @media (max-width: 480px) {
+    article {
+      padding: 16px 10px;
+    }
+    .actions {
+      grid-template-columns: repeat(3, 1fr);
+      gap: 5px;
+    }
+    .actions button {
+      font-size: 12px;
+    }
   }
 </style>

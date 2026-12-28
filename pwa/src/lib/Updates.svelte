@@ -178,14 +178,14 @@
     flex-wrap: wrap;
     gap: 6px;
     margin: 10px auto;
-    color: #52677a;
+    color: light-dark(#52677a, #b2c4d6);
     font-size: 13px;
   }
   .available {
-    background: #e2f3f0;
+    background: light-dark(#e2f3f0, #24474c);
     border-radius: 16px;
     padding: 14px;
-    color: #144a47;
+    color: light-dark(#144a47, #82eed6);
   }
   strong,
   p {
@@ -204,7 +204,7 @@
   }
   .quiet {
     background: transparent;
-    color: #12645e;
+    color: light-dark(#12645e, #82eed6);
   }
   button:disabled {
     opacity: 0.55;

@@ -142,6 +142,12 @@ export function wallet() {
       check(durations.includes(t));
       appStorage.set("timeout/" + a, String(t));
     },
+    theme: () => appStorage.get("theme") || "system",
+    setTheme(value: string) {
+      if (value === "system") appStorage.remove("theme");
+      else appStorage.set("theme", value);
+    },
+    generated: (a: string) => appStorage.get("generated/" + a) === "1",
     verified: (a: string) => appStorage.get("verified/" + a),
     async verify(a: string, file: File, pass: string) {
       current(a);
@@ -183,6 +189,7 @@ export function wallet() {
       detach(a);
       for (const field of [
         "verified/",
+        "generated/",
         pendingPrefix,
         "timeout/",
         "assets/",
@@ -307,6 +314,7 @@ export function wallet() {
         ? await openBox(await file.text(), recovery, "backup")
         : key(secret);
       const a = await add(k.publicKey(), await seal(k, password, "local"));
+      if (!file && !secret) appStorage.set("generated/" + a, "1");
       if (file) appStorage.set("verified/" + a, new Date().toISOString());
       return a;
     },

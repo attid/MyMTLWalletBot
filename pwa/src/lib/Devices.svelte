@@ -1,4 +1,5 @@
 <script lang="ts">
+  import { isTestnet } from "./stellar-network";
   import { devices, revoke, type DeviceList, type Revocation } from "./link";
   let { changed }: { changed: (removed: boolean) => Promise<void> } = $props();
   let list = $state<DeviceList>(),
@@ -61,8 +62,8 @@
     <h3>Отозвать доступ?</h3>
     <strong>{pending.label}</strong>
     <p>
-      Локальные ключи и доступ к копиям через отдельный Passkey восстановления
-      сохранятся.
+      Локальные ключи сохранятся.{#if isTestnet}
+        Доступ к копиям через отдельный Passkey восстановления сохранится.{/if}
     </p>
     <button class="danger" onclick={confirm}>Отозвать с Passkey</button>
     <button onclick={() => (pending = undefined)}>Отмена</button>
@@ -160,14 +161,14 @@
   }
   small,
   b {
-    color: #12645e;
+    color: light-dark(#12645e, #82eed6);
     font-size: 12px;
     font-weight: 700;
   }
   p,
   code {
     font-size: 13px;
-    color: #516779;
+    color: light-dark(#516779, #b2c4d6);
     margin: 0;
   }
   h3 {
@@ -183,14 +184,14 @@
     font-size: 14px;
     font-weight: 600;
     cursor: pointer;
-    background: #e1efee;
-    color: #12615e;
+    background: light-dark(#e1efee, #24474c);
+    color: light-dark(#12615e, #82eed6);
     border: 0;
     border-radius: 11px;
     padding: 11px;
   }
   button.danger {
-    color: #97292d;
-    background: #fff2ef;
+    color: light-dark(#97292d, #ffb4b4);
+    background: light-dark(#fff2ef, #582c36);
   }
 </style>

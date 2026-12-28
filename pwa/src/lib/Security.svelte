@@ -137,10 +137,10 @@
     border: 1px solid #d6e1e5;
     border-radius: 12px;
     padding: 12px;
-    background: white;
+    background: light-dark(white, #192938);
     width: 100%;
     margin-top: 6px;
-    color: #152e40;
+    color: light-dark(#152e40, #eff6ff);
   }
   button {
     cursor: pointer;
@@ -152,11 +152,11 @@
     opacity: 0.5;
   }
   .danger {
-    color: #a62b32;
-    background: #fff5f4;
+    color: light-dark(#a62b32, #ffb4b4);
+    background: light-dark(#fff5f4, #582c36);
   }
   p {
     font-size: 14px;
-    color: #516779;
+    color: light-dark(#516779, #b2c4d6);
   }
 </style>

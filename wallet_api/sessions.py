@@ -1,4 +1,4 @@
-"""Testnet device sessions, exposed solely on the device mTLS listener."""
+"""Wallet device sessions, exposed solely on the device mTLS listener."""
 
 import base64
 import hashlib
@@ -16,8 +16,8 @@ from pydantic import BaseModel, ConfigDict, Field
 from webauthn import verify_authentication_response
 from webauthn.helpers.exceptions import WebAuthnException
 
-from registry import manage_locked, owner_epoch, signer_addresses, transaction
-from web_origin import ORIGIN, RP_ID
+from registry import WALLETS, manage_locked, owner_epoch, signer_addresses, transaction
+from web_origin import MAINNET, NETWORK, ORIGIN, RP_ID
 
 COOKIE = "__Host-mtl"
 TTL = 900
@@ -66,8 +66,8 @@ def identity(cur, device):
     cur.execute(
         """select d.owner_id,d.epoch,d.public_key,c.credential_id,c.credential_key,c.sign_count
         from wallet_devices d join wallet_device_credentials c on d.device_id=c.device_id
-        where d.device_id=? and d.network='testnet' and d.revoked_at is null""",
-        (device,),
+        where d.device_id=? and d.network=? and d.revoked_at is null""",
+        (device, NETWORK),
     )
     row = cur.fetchone()
     if not row:
@@ -134,7 +134,7 @@ def install(app, store):
             prove(
                 key,
                 body.proof,
-                "mtl-testnet.login." + body.device + "." + body.challenge,
+                f"mtl-{NETWORK}.login." + body.device + "." + body.challenge,
             )
             verify_user(
                 cur,
@@ -184,18 +184,19 @@ def install(app, store):
         prove(
             public,
             request.headers.get("x-mtl-proof", ""),
-            "mtl-testnet." + action + "." + device + "." + nonce + binding,
+            f"mtl-{NETWORK}." + action + "." + device + "." + nonce + binding,
         )
         return key, device, owner
 
     install_devices(app, store, authorize, session)
-    import backups
+    if not MAINNET:
+        import backups
 
-    backups.install(app, store, session, authorize)
+        backups.install(app, store, session, authorize)
 
-    import inbox
+        import inbox
 
-    inbox.install(app, store, session, authorize)
+        inbox.install(app, store, session, authorize)
     signers = signer_addresses()
     if signers:
         from payments import install_payments
@@ -207,8 +208,8 @@ def install(app, store):
         with transaction() as cur:
             key, device, owner = authorize(cur, request, "wallets")
             cur.execute(
-                """select w.id,w.public_key,w.free_wallet,w.use_pin,g.grant_version,g.permission,b.wallet_id
-                from wallet_device_access g join mymtlwalletbot w on w.id=g.wallet_id
+                f"""select w.id,w.public_key,w.free_wallet,w.use_pin,g.grant_version,g.permission,b.wallet_id{",w.wallet_label" if MAINNET else ""}
+                from wallet_device_access g join {WALLETS} w on w.id=g.wallet_id
                 left join wallet_backup_access b on b.device_id=g.device_id and b.wallet_id=g.wallet_id
                 where g.device_id=? and w.user_id=? and w.need_delete=0
                 and w.public_key=g.address_snapshot and g.permission in ('view','payment','inbox','pay_swap') order by w.id""",
@@ -221,8 +222,9 @@ def install(app, store):
                     "kind": "watch" if pin == 10 else "free" if free else "paid",
                     "capabilities": capabilities(a, free, pin, permission, backup),
                     "version": version,
+                    **({"name": label[0]} if label and label[0] else {}),
                 }
-                for i, a, free, pin, version, permission, backup in cur.fetchall()
+                for i, a, free, pin, version, permission, backup, *label in cur.fetchall()
             ]
             management = can_manage(cur, device)
         remaining = store.ttl(key)
@@ -269,8 +271,8 @@ def device_view(cur, owner, current):
     cur.execute(
         """select d.device_id,d.label,d.thumbprint,i.can_manage,i.created_at,i.last_login
         from wallet_devices d left join wallet_device_info i on d.device_id=i.device_id
-        where d.owner_id=? and d.revoked_at is null and d.network='testnet' order by d.device_id""",
-        (owner,),
+        where d.owner_id=? and d.revoked_at is null and d.network=? order by d.device_id""",
+        (owner, NETWORK),
     )
     devices = {
         k: {
@@ -287,13 +289,13 @@ def device_view(cur, owner, current):
     if current not in devices:
         raise HTTPException(401)
     cur.execute(
-        """select g.device_id,g.wallet_id,g.address_snapshot,g.permission,b.wallet_id,w.free_wallet,w.use_pin
+        f"""select g.device_id,g.wallet_id,g.address_snapshot,g.permission,b.wallet_id,w.free_wallet,w.use_pin
       from wallet_device_access g join wallet_devices d on d.device_id=g.device_id
-      join mymtlwalletbot w on w.id=g.wallet_id and w.user_id=d.owner_id
+      join {WALLETS} w on w.id=g.wallet_id and w.user_id=d.owner_id
       left join wallet_backup_access b on b.device_id=g.device_id and b.wallet_id=g.wallet_id
-      where d.owner_id=? and d.network='testnet' and d.revoked_at is null and w.need_delete=0
+      where d.owner_id=? and d.network=? and d.revoked_at is null and w.need_delete=0
       and g.address_snapshot=w.public_key and g.permission in ('view','inbox','payment','pay_swap') order by g.wallet_id""",
-        (owner,),
+        (owner, NETWORK),
     )
     rows = cur.fetchall()
     visible = {i for k, i, *_ in rows if k == current}
@@ -312,6 +314,8 @@ def device_view(cur, owner, current):
 
 def capabilities(a, free, pin, permission, backup):
     result = ["view"]
+    if MAINNET:
+        return result
     if (
         permission in ("payment", "pay_swap")
         and free == 1

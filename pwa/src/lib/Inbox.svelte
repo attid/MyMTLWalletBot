@@ -198,7 +198,7 @@
 
 <style>
   section {
-    background: white;
+    background: light-dark(white, #192938);
     border-radius: 20px;
     padding: 18px;
     margin: 14px 0;
@@ -231,8 +231,8 @@
   }
   header button,
   .secondary {
-    background: #e1efee;
-    color: #12615e;
+    background: light-dark(#e1efee, #24474c);
+    color: light-dark(#12615e, #82eed6);
   }
   header button {
     width: auto;
@@ -240,7 +240,7 @@
     padding: 9px;
   }
   p {
-    color: #516779;
+    color: light-dark(#516779, #b2c4d6);
     margin: 10px 0 0;
   }
   code {

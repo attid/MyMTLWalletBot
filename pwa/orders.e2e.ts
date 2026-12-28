@@ -57,6 +57,16 @@ test("order changes block signing and submission of stale cancellations", async 
           ],
         },
       });
+    if (url.pathname === "/order_book") {
+      expect(url.searchParams.get("selling_asset_issuer")).toBe(issuer);
+      expect(url.searchParams.get("buying_asset_type")).toBe("native");
+      return route.fulfill({
+        json: {
+          asks: [],
+          bids: [{ price_r: { n: 5, d: 4 }, amount: "8.0000000" }],
+        },
+      });
+    }
     if (url.pathname === "/ledgers")
       return route.fulfill({
         json: {
@@ -75,7 +85,19 @@ test("order changes block signing and submission of stale cancellations", async 
   await click("Импорт ключа");
   await pass.fill("test-only-password");
   await click("Открыть");
+  await expect(
+    page.getByText(/Постоянное хранение|Копия не проверена/),
+  ).toHaveCount(0);
+  await page.getByLabel("Тема").selectOption("dark");
+  await expect(page.locator("html")).toHaveAttribute("data-theme", "dark");
   await click("Ордера");
+  await click("Изменить");
+  await expect(page.getByText("Получите ≈ 3 XLM")).toBeVisible();
+  await click("Стакан");
+  await page.getByTitle("5/4").click();
+  await expect(page.getByLabel("Цена за единицу")).toHaveValue("5/4");
+  await expect(page.getByText("Получите ≈ 1.25 XLM")).toBeVisible();
+  await click("К списку");
   await click("Отменить ордер");
   await expect(page.getByText("Проверьте отмену")).toBeVisible();
   offer.amount = "0.8000000";

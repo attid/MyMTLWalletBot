@@ -233,6 +233,21 @@ async def cmd_wallet_setting(
         get_return_button(callback, app_context=app_context),
     ]
 
+    if (
+        not config.test_mode
+        and wallet
+        and callback.message
+        and callback.message.chat.type == "private"
+    ):
+        buttons.insert(
+            1,
+            [
+                types.InlineKeyboardButton(
+                    text=my_gettext(callback, "kb_open_pwa", app_context=app_context),
+                    url=f"https://app.eurmtl.me/#watch={wallet.public_key}",
+                )
+            ],
+        )
     keyboard = types.InlineKeyboardMarkup(inline_keyboard=buttons)
     await send_message(
         session, callback, msg, reply_markup=keyboard, app_context=app_context

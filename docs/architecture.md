@@ -8,9 +8,13 @@ This repository is a uv workspace with three packages:
 - `webapp/`: FastAPI signing webapp.
 - `shared/`: shared schemas/constants used by bot and webapp.
 
-The static `pwa/` client and the isolated `wallet_api/` Testnet service live
+The static `pwa/` client and the isolated `wallet_api/` service live
 outside the main uv workspace. See the [MTL App requirements review](plans/2026-12-26-mtl-app-readiness.md)
 for module boundaries, verification results and remaining work.
+The [Mainnet deployment](runbooks/wallet-mainnet.md) supports device pairing,
+read-only wallet access and revocation. The API has no wallet database credentials.
+Two internal mTLS services use a restricted Firebird view and a dedicated Redis.
+Server signing, inbox and remote backups remain Testnet-only.
 
 ## Bot Layering
 

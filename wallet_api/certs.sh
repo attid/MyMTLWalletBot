@@ -1,11 +1,12 @@
 #!/usr/bin/env bash
 set -euo pipefail
 umask 077
+root=${WALLET_CERT_ROOT:-wallet_api/.local}
 for role in telegram device; do
-  dir=wallet_api/.local/$role
+  dir="$root/$role"
   mkdir -p "$dir"/{client,server}
   if test -f "$dir/ready"; then continue; fi
-  openssl req -x509 -newkey ec -pkeyopt ec_paramgen_curve:P-256 -nodes -subj "/CN=Testnet-$role" -days 90 -keyout "$dir/ca.key" -out "$dir/ca.pem"
+  openssl req -x509 -newkey ec -pkeyopt ec_paramgen_curve:P-256 -nodes -subj "/CN=MTL-$role" -days 90 -keyout "$dir/ca.key" -out "$dir/ca.pem"
   for side in server client; do
     name="link-$role"
     openssl req -new -newkey ec -pkeyopt ec_paramgen_curve:P-256 -nodes -subj "/CN=$name" -keyout "$dir/$side/key.pem" -out "$dir/request"
@@ -15,4 +16,19 @@ for role in telegram device; do
   done
   touch "$dir/ready"
 done
-mkdir -p wallet_api/.local/signing
+if [[ "$root" == wallet_api/.local ]]; then mkdir -p "$root/signing"; fi
+if [[ "$root" != wallet_api/.local ]]; then
+  # Only the mounted leaf directories are readable by service users.
+  for leaf in device/client device/server telegram/server telegram/client; do
+    owner=10001
+    if [[ "$leaf" == telegram/client ]]; then owner=${WALLET_BOT_UID:-0}; fi
+    chown "$owner" "$root/$leaf" "$root/$leaf"/{ca.pem,cert.pem,key.pem}
+    chmod 700 "$root/$leaf"
+    chmod 400 "$root/$leaf"/{ca.pem,cert.pem,key.pem}
+  done
+  if [[ ! -e "$root/redis_password" ]]; then
+    openssl rand -hex 32 >"$root/redis_password"
+  fi
+  chown 10001 "$root/redis_password"
+  chmod 400 "$root/redis_password"
+fi

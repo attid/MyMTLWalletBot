@@ -123,16 +123,28 @@ async def bot_add_routers(
     dp.callback_query.middleware(DbSessionMiddleware(db_pool, localization_service))
     dp.inline_query.middleware(DbSessionMiddleware(db_pool, localization_service))
 
-    if (
-        os.getenv("WALLET_LINKING") == "1"
-        and config.test_mode
-        and bot.token == config.test_bot_token.get_secret_value()
-        and bot.token != config.bot_token.get_secret_value()
-        and config.network_passphrase == "Test SDF Network ; September 2015"
-    ):
+    if os.getenv("WALLET_LINKING") == "1":
         from routers.wallet_link import make_router
 
-        dp.include_router(make_router())
+        if (
+            config.test_mode
+            and bot.token == config.test_bot_token.get_secret_value()
+            and bot.token != config.bot_token.get_secret_value()
+            and config.network_passphrase == "Test SDF Network ; September 2015"
+        ):
+            dp.include_router(make_router())
+        elif (
+            not config.test_mode
+            and bot.token == config.bot_token.get_secret_value()
+            and config.network_passphrase
+            == "Public Global Stellar Network ; September 2015"
+            and os.getenv("WALLET_MAINNET_READONLY") == "1"
+        ):
+            dp.include_router(make_router(mainnet=True))
+        else:
+            logging.error(
+                "Wallet linking disabled: bot and network configuration mismatch"
+            )
 
     dp.include_router(common_start.router)  # first # first
     dp.include_router(cheque.router)  # first

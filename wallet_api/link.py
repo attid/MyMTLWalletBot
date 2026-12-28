@@ -1,11 +1,13 @@
-"""Two mutually isolated TLS listeners, sharing Testnet state."""
+"""Two mutually isolated TLS listeners, sharing network-specific state."""
 
 import base64
 import hashlib
+import ipaddress
 import json
 import os
 import secrets
 import time
+from pathlib import Path
 from typing import Literal
 
 import redis
@@ -14,6 +16,7 @@ from cryptography.hazmat.primitives import hashes
 from cryptography.hazmat.primitives.asymmetric import ec
 from cryptography.hazmat.primitives.asymmetric.utils import encode_dss_signature
 from fastapi import FastAPI, HTTPException
+from fastapi import Request as HttpRequest
 from pydantic import BaseModel, ConfigDict, Field
 from webauthn import verify_registration_response
 from webauthn.helpers.exceptions import WebAuthnException
@@ -27,12 +30,24 @@ from registry import (
     transaction,
     wallets,
 )
-from web_origin import ORIGIN, RP_ID
+from web_origin import MAINNET, NETWORK, ORIGIN, RP_ID
 
-if os.environ.get("WALLET_NETWORK") != "testnet":
-    raise RuntimeError("Testnet only")
 app = FastAPI(docs_url=None, redoc_url=None, openapi_url=None)
-store = redis.Redis(host="redis", decode_responses=True, socket_timeout=3)
+
+
+def redis_password():
+    value = Path("/run/secrets/wallet_redis_password").read_text().strip()
+    if len(value) != 64 or any(c not in "0123456789abcdef" for c in value):
+        raise ValueError("Invalid Redis secret")
+    return value
+
+
+store = redis.Redis(
+    password=redis_password() if MAINNET else None,
+    host="wallet-redis" if MAINNET else "redis",
+    decode_responses=True,
+    socket_timeout=3,
+)
 TTL = 120
 
 
@@ -113,11 +128,30 @@ def replace(rid, old, record):
         raise HTTPException(409)
 
 
-def start(body: Start):
-    rate = "rate:" + str(int(time.time() // 60))
+def limit_start(client):
+    minute = str(int(time.time() // 60))
+    if MAINNET:
+        try:
+            ip = ipaddress.ip_address(client)
+        except ValueError:
+            raise HTTPException(403) from None
+        source = (
+            str(ip)
+            if ip.version == 4
+            else str(ipaddress.ip_network((ip, 64), strict=False))
+        )
+        bucket = "rate:" + hashlib.sha256(source.encode()).hexdigest() + ":" + minute
+        if store.incr(bucket) > 10:
+            raise HTTPException(429)
+        store.expire(bucket, 120)
+    rate = "rate:" + minute
     if store.incr(rate) > 60:
         raise HTTPException(429)
     store.expire(rate, 120)
+
+
+def start(body: Start, request: HttpRequest):
+    limit_start(request.headers.get("x-wallet-client-ip", ""))
     try:
         public(body.key)
     except ValueError:
@@ -142,6 +176,20 @@ def start(body: Start):
 
 
 def bot(body: Bot):
+    if MAINNET and (
+        body.action
+        not in {
+            "open",
+            "approve",
+            "deny",
+            "devices",
+            "revoke_device",
+            "revoke_grant",
+            "revoke_all",
+        }
+        or body.backup_ids
+    ):
+        raise HTTPException(403)
     if body.action in ("cancel_request", "request_status"):
         return inbox.bot_request(
             store, body.owner, body.rid, body.action == "cancel_request"
@@ -215,7 +263,7 @@ def finish(body: Finish):
         public(r["key"]).verify(
             encode_dss_signature(int.from_bytes(sig[:32]), int.from_bytes(sig[32:])),
             (
-                "mtl-testnet.finish."
+                f"mtl-{NETWORK}.finish."
                 + body.rid
                 + "."
                 + r["challenge"]
@@ -250,7 +298,7 @@ def status(body: Status):
     try:
         public(r["key"]).verify(
             encode_dss_signature(int.from_bytes(sig[:32]), int.from_bytes(sig[32:])),
-            ("mtl-testnet.status." + body.rid).encode(),
+            (f"mtl-{NETWORK}.status." + body.rid).encode(),
             ec.ECDSA(hashes.SHA256()),
         )
     except InvalidSignature:
@@ -268,6 +316,9 @@ def status(body: Status):
 def register(role):
     if role == "telegram":
         app.post("/internal/link")(bot)
+
+        if MAINNET:
+            return app
 
         @app.post("/internal/inbox")
         def create_request(body: inbox.Payment):
