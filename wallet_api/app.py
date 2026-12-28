@@ -7,7 +7,7 @@ import httpx
 from fastapi import FastAPI, Request
 from fastapi.responses import JSONResponse
 
-from web_origin import HOST, ORIGIN, RP_ID, check_network
+from web_origin import HOST, ORIGIN, RP_ID, check_network, operations_enabled
 
 
 def create_app(network: str) -> FastAPI:
@@ -18,7 +18,11 @@ def create_app(network: str) -> FastAPI:
     )
 
     enabled = os.getenv("WALLET_LINKING") == "1"
-    signing = enabled and bool(os.getenv("TESTNET_SIGNER"))
+    signing = enabled and (
+        operations_enabled()
+        if network == "mainnet"
+        else bool(os.getenv("TESTNET_SIGNER"))
+    )
     paths = {
         "/v1/inbox/list",
         "/v1/inbox/reply",
@@ -30,7 +34,14 @@ def create_app(network: str) -> FastAPI:
         "/v1/backups/" + a for a in ("options", "finish", "recover", "download")
     )
     if network == "mainnet":
-        paths = {path for path in paths if path.startswith("/v1/link/")}
+        paths = {
+            path
+            for path in paths
+            if path.startswith("/v1/link/")
+            or (operations_enabled() and path.startswith("/v1/inbox/"))
+        }
+    if network == "mainnet" and operations_enabled():
+        paths.update({"/v1/container/options", "/v1/container/finish"})
     paths.update("/v1/devices/" + a for a in ("options", "finish"))
     paths.update("/v1/session/" + a for a in ("start", "finish", "challenge", "logout"))
     if signing:
@@ -73,6 +84,11 @@ def create_app(network: str) -> FastAPI:
             "network": network,
             "linking": enabled,
             "signing": signing,
+            **(
+                {"bot": os.environ["WALLET_BOT_USERNAME"]}
+                if os.getenv("WALLET_BOT_USERNAME")
+                else {}
+            ),
             **({"origin": ORIGIN, "rpId": RP_ID} if enabled else {}),
         }
 

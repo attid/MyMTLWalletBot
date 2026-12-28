@@ -833,3 +833,19 @@ async def test_sign_and_send_unreachable_horizon_shows_timeout_message(
     ]
     assert texts[-1] == "timeout error =( "
     assert not any("bad_password" in text for text in texts)
+
+
+@pytest.mark.parametrize(
+    "purpose",
+    ["payment", "swap", "trade", "asset_trustline", "generic", "sep10_auth", "tools"],
+)
+def test_pwa_consent_only_for_direct_submission(mock_telegram, monkeypatch, purpose):
+    from routers.sign import pwa_submission
+
+    monkeypatch.setenv("WALLET_LINKING", "1")
+    monkeypatch.setenv("WALLET_MAINNET_READONLY", "0")
+    data = {"signing_purpose": purpose}
+    assert pwa_submission(data) == (purpose not in ("sep10_auth", "tools"))
+    assert not pwa_submission(dict(data, callback_url="https://example.org"))
+    monkeypatch.setenv("WALLET_MAINNET_READONLY", "1")
+    assert not pwa_submission(data)

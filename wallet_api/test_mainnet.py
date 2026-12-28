@@ -114,3 +114,76 @@ def test_separate_start_limits(mainnet, monkeypatch):
     assert denied.value.status_code == 429
     link.limit_start("192.0.2.1")
     assert counts["rate:2"] == 11
+
+
+def test_mainnet_operations_require_explicit_config_and_grant(mainnet, monkeypatch):
+    from stellar_sdk import Keypair
+
+    address = Keypair.random().public_key
+    assert registry.signer_addresses() == ()
+    monkeypatch.setenv("WALLET_MAINNET_READONLY", "0")
+    assert registry.signer_addresses() is None
+    for pin in (0, 1, 2, 10):
+        assert sessions.capabilities(address, 0, pin, "inbox", 0) == ["view", "inbox"]
+    paths = {route.path for route in app.create_app("mainnet").routes}
+    assert {"/v1/sign/confirm", "/v1/inbox/reply"} <= paths
+    assert not any("/backups/" in p for p in paths)
+    assert sessions.capabilities(address, 1, 0, "pay_swap", 0) == [
+        "view",
+        "payment",
+        "swap",
+    ]
+    for free, pin, permission in [
+        (1, 0, "view"),
+        (0, 0, "payment"),
+        (1, 1, "payment"),
+        (0, 10, "pay_swap"),
+    ]:
+        assert sessions.capabilities(address, free, pin, permission, 1) == ["view"]
+    assert sessions.capabilities(address, 0, 10, "inbox", 1) == ["view", "inbox"]
+
+
+@pytest.mark.parametrize("permission", ["payment", "pay_swap", "inbox"])
+def test_mixed_rights_reject_ineligible_wallet(mainnet, monkeypatch, permission):
+    from contextlib import nullcontext
+
+    monkeypatch.setenv("WALLET_MAINNET_READONLY", "0")
+    wallets = {"1": {"payment": False, "inbox": False}}
+    monkeypatch.setattr(
+        link,
+        "read",
+        lambda _: ("", {"state": "pending", "owner": 123, "available": wallets}),
+    )
+    monkeypatch.setattr(link, "transaction", nullcontext)
+    monkeypatch.setattr(link, "wallets", lambda *_: wallets)
+    with pytest.raises(HTTPException) as denied:
+        link.bot(
+            link.Bot(
+                action="approve",
+                owner=123,
+                rid="a" * 32,
+                ids=["1"],
+                permissions={"1": permission},
+            )
+        )
+    assert denied.value.status_code == 403
+
+
+def test_mainnet_selection_uses_live_wallet_type_and_limit(mainnet, monkeypatch):
+    from stellar_sdk import Keypair
+
+    monkeypatch.setenv("WALLET_MAINNET_READONLY", "0")
+    cur = Mock()
+    rows = [
+        (i, Keypair.random().public_key, free, pin)
+        for i, (free, pin) in enumerate([(1, 0), (1, 0), (0, 1), (0, 2), (0, 10)])
+    ]
+    cur.fetchall.return_value = rows
+    wallets = registry.wallets(cur, 123)
+    assert [key for key, row in wallets.items() if row["payment"]] == ["0", "1"]
+    assert [key for key, row in wallets.items() if row["inbox"]] == ["2", "3", "4"]
+    assert not any(row["backup"] for row in wallets.values())
+    cur.fetchall.return_value = rows + [
+        (i, Keypair.random().public_key, 1, 0) for i in (6, 7)
+    ]
+    assert not any(row["payment"] for row in registry.wallets(cur, 123).values())

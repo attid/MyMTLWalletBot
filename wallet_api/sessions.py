@@ -17,7 +17,7 @@ from webauthn import verify_authentication_response
 from webauthn.helpers.exceptions import WebAuthnException
 
 from registry import WALLETS, manage_locked, owner_epoch, signer_addresses, transaction
-from web_origin import MAINNET, NETWORK, ORIGIN, RP_ID
+from web_origin import MAINNET, NETWORK, ORIGIN, RP_ID, operations_enabled
 
 COOKIE = "__Host-mtl"
 TTL = 900
@@ -37,7 +37,15 @@ class Login(Device):
 class Purpose(BaseModel):
     model_config = ConfigDict(extra="forbid")
     action: Literal[
-        "wallets", "logout", "prepare", "status", "inbox", "reply", "backup", "devices"
+        "wallets",
+        "logout",
+        "prepare",
+        "status",
+        "inbox",
+        "reply",
+        "backup",
+        "devices",
+        "container",
     ]
 
 
@@ -189,16 +197,21 @@ def install(app, store):
         return key, device, owner
 
     install_devices(app, store, authorize, session)
+    if MAINNET and operations_enabled():
+        import containers
+
+        containers.install(app, store, session, authorize)
     if not MAINNET:
         import backups
 
         backups.install(app, store, session, authorize)
 
+    if not MAINNET or operations_enabled():
         import inbox
 
         inbox.install(app, store, session, authorize)
     signers = signer_addresses()
-    if signers:
+    if signers != ():
         from payments import install_payments
 
         install_payments(app, store, signers, session, authorize)
@@ -314,21 +327,21 @@ def device_view(cur, owner, current):
 
 def capabilities(a, free, pin, permission, backup):
     result = ["view"]
-    if MAINNET:
+    if MAINNET and not operations_enabled():
         return result
     if (
         permission in ("payment", "pay_swap")
         and free == 1
         and pin == 0
-        and a in signer_addresses()
+        and (MAINNET or a in signer_addresses())
     ):
         result.append("payment")
         if permission == "pay_swap":
             result.append("swap")
-    if pin == 10 and free == 0:
+    if (MAINNET or pin == 10) and free == 0:
         if permission == "inbox":
             result.append("inbox")
-        if backup:
+        if backup and not MAINNET:
             result.append("backup")
     return result
 

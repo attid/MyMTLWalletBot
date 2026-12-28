@@ -1,11 +1,10 @@
-"""Single canonical Testnet payment or self-swap. Only the device listener mounts the demo key."""
+"""Network-bound free wallet approvals. Only Testnet loads a local seed."""
 
 import base64
 import hashlib
 import json
 import secrets
 import time
-import unicodedata
 from decimal import Decimal
 from pathlib import Path
 
@@ -14,28 +13,28 @@ from fastapi import HTTPException, Request
 from free_wallet_rules import FREE_WALLET_LIMIT
 from pydantic import BaseModel, ConfigDict, Field
 from stellar_sdk import (
-    Account,
-    Asset,
     Keypair,
     Network,
-    TextMemo,
-    TransactionBuilder,
 )
 from stellar_sdk.exceptions import SdkError
 from stellar_sdk.operation import (
     ChangeTrust,
     ManageSellOffer,
     PathPaymentStrictReceive,
-    PathPaymentStrictSend,
     Payment,
 )
-from stellar_xdr import FreeWalletPolicyError, check_xdr
+from stellar_xdr import FreeWalletPolicyError, canonical_free_operation
 from xdrlib3 import Error as XDRError
 
-from registry import owner_epoch, transaction
+from registry import WALLETS, owner_epoch, transaction
 from sessions import identity, prove, verify_user
+from web_origin import MAINNET
+from web_origin import NETWORK as CHAIN
 
-NETWORK = Network.TESTNET_NETWORK_PASSPHRASE
+NETWORK = (
+    Network.PUBLIC_NETWORK_PASSPHRASE if MAINNET else Network.TESTNET_NETWORK_PASSPHRASE
+)
+HORIZON = "https://horizon.stellar.org" if MAINNET else "http://horizon:8081"
 
 
 class Prepare(BaseModel):
@@ -56,75 +55,7 @@ class Confirm(Ticket):
 
 def canonical(raw, sources):
     try:
-        envelope = check_xdr(
-            raw,
-            NETWORK,
-            for_free_account=True,
-            sign_as_source=True,
-            allow_manage_sell_offer=True,
-        )
-        tx = envelope.transaction
-        source = tx.source.account_id
-        (op,) = tx.operations
-        end = tx.preconditions.time_bounds.max_time
-        if source not in sources or not time.time() < end <= time.time() + 300:
-            raise ValueError
-        builder = TransactionBuilder(Account(source, tx.sequence - 1), NETWORK, 100)
-        builder.add_time_bounds(0, end)
-        if isinstance(op, Payment):
-            if (
-                op.asset.issuer == source
-                or Decimal(op.amount) <= 0
-                or op.destination.account_id == source
-            ):
-                raise ValueError
-            builder.append_payment_op(op.destination.account_id, op.asset, op.amount)
-        elif isinstance(op, (PathPaymentStrictSend, PathPaymentStrictReceive)):
-            if op.destination.account_id != source or op.send_asset == op.dest_asset:
-                raise ValueError
-            if isinstance(op, PathPaymentStrictSend):
-                if min(Decimal(op.send_amount), Decimal(op.dest_min)) <= 0:
-                    raise ValueError
-                builder.append_path_payment_strict_send_op(
-                    source,
-                    op.send_asset,
-                    op.send_amount,
-                    op.dest_asset,
-                    op.dest_min,
-                    op.path,
-                )
-            else:
-                if min(Decimal(op.send_max), Decimal(op.dest_amount)) <= 0:
-                    raise ValueError
-                builder.append_path_payment_strict_receive_op(
-                    source,
-                    op.send_asset,
-                    op.send_max,
-                    op.dest_asset,
-                    op.dest_amount,
-                    op.path,
-                )
-        elif isinstance(op, ManageSellOffer):
-            builder.append_manage_sell_offer_op(
-                op.selling, op.buying, op.amount, op.price, op.offer_id
-            )
-        elif isinstance(op, ChangeTrust):
-            if not isinstance(op.asset, Asset) or op.asset.issuer == source:
-                raise ValueError
-            builder.append_change_trust_op(op.asset, op.limit)
-        else:
-            raise TypeError
-        if isinstance(tx.memo, TextMemo):
-            text = tx.memo.memo_text.decode()
-            if not text or any(
-                unicodedata.category(c).startswith("C") or c in "\u2028\u2029"
-                for c in text
-            ):
-                raise ValueError
-            builder.add_text_memo(text)
-        if builder.build().to_xdr() != raw:
-            raise ValueError
-        return envelope
+        return canonical_free_operation(raw, sources, NETWORK)
     except FreeWalletPolicyError as exc:
         code = "free_xlm" if exc.operation_type == "Payment" else "free_policy"
         raise HTTPException(422, detail=code) from None
@@ -144,7 +75,7 @@ def canonical(raw, sources):
 def check_ledger(envelope, source):
     try:
         response = httpx.get(
-            "http://horizon:8081/accounts/" + source, timeout=7, trust_env=False
+            HORIZON + "/accounts/" + source, timeout=7, trust_env=False
         )
         response.raise_for_status()
         account = response.json()
@@ -168,7 +99,7 @@ def check_ledger(envelope, source):
             )
             if creates_entry:
                 ledger = httpx.get(
-                    "http://horizon:8081/ledgers?order=desc&limit=1",
+                    HORIZON + "/ledgers?order=desc&limit=1",
                     timeout=7,
                     trust_env=False,
                 )
@@ -220,11 +151,11 @@ def check_ledger(envelope, source):
 
 def access(cur, device, owner, source, grant, *, swap=False):
     cur.execute(
-        """select w.id,g.grant_version from wallet_device_access g
-        join mymtlwalletbot w on w.id=g.wallet_id
+        f"""select w.id,g.grant_version from wallet_device_access g
+        join {WALLETS} w on w.id=g.wallet_id
         where g.device_id=? and w.user_id=? and w.public_key=? and w.need_delete=0
         and w.free_wallet=1 and w.use_pin=0 and g.permission in ('pay_swap',?)
-        and (select count(*) from mymtlwalletbot f where f.user_id=w.user_id
+        and (select count(*) from {WALLETS} f where f.user_id=w.user_id
              and f.free_wallet=1 and f.need_delete=0) <= ?
         and g.address_snapshot=w.public_key""",
         (device, owner, source, "pay_swap" if swap else "payment", FREE_WALLET_LIMIT),
@@ -236,14 +167,14 @@ def access(cur, device, owner, source, grant, *, swap=False):
 
 
 def payment_challenge(rid, device, grant, digest):
-    message = f"mtl-testnet.payment.{rid}.{device}.{grant}.{digest}".encode()
+    message = f"mtl-{CHAIN}.payment.{rid}.{device}.{grant}.{digest}".encode()
     return (
         base64.urlsafe_b64encode(hashlib.sha256(message).digest()).decode().rstrip("=")
     )
 
 
 def load_signer(source, sources, directory=Path("/signing")):
-    if source not in sources:
+    if MAINNET or source not in sources:
         raise HTTPException(403)
     path = directory / ("seed" if len(sources) == 1 else source)
     try:
@@ -253,6 +184,25 @@ def load_signer(source, sources, directory=Path("/signing")):
     if signer.public_key != source:
         raise HTTPException(403)
     return signer
+
+
+def request_signature(rid, tx):
+    import ssl
+
+    tls = ssl.create_default_context(cafile="/signer/ca.pem")
+    tls.load_cert_chain("/signer/cert.pem", "/signer/key.pem")
+    try:
+        response = httpx.post(
+            "https://link-signer:8444/sign",
+            verify=tls,
+            trust_env=False,
+            timeout=6,
+            json={"id": rid, "xdr": tx.to_xdr()},
+        )
+        response.raise_for_status()
+        return response.json()["signedXdr"]
+    except (httpx.HTTPError, KeyError, ValueError, TypeError):
+        raise HTTPException(503) from None
 
 
 def install_payments(app, store, sources, session, authorize):
@@ -293,7 +243,7 @@ def install_payments(app, store, sources, session, authorize):
         item = {
             "requestId": rid,
             "challenge": challenge,
-            "network": "testnet",
+            "network": CHAIN,
             "finalXdr": body.unsignedXdr,
             "txHash": digest,
             "expiresAt": expires,
@@ -327,7 +277,8 @@ def install_payments(app, store, sources, session, authorize):
             if (live, current) != (owner, epoch) or session(request)[0] != key:
                 raise HTTPException(401)
             cur.execute(
-                "select id from mymtlwalletbot where id=? and user_id=? with lock",
+                f"select id from {WALLETS} where id=? and user_id=?"
+                + ("" if MAINNET else " with lock"),
                 (version[0], owner),
             )
             if (
@@ -344,7 +295,7 @@ def install_payments(app, store, sources, session, authorize):
             ):
                 raise HTTPException(403)
             challenge = item["challenge"]
-            prove(public, body.proof, f"mtl-testnet.payment.{device}.{challenge}")
+            prove(public, body.proof, f"mtl-{CHAIN}.payment.{device}.{challenge}")
             verify_user(
                 cur, device, body.credential, challenge, cid, credential, counter
             )
@@ -354,15 +305,32 @@ def install_payments(app, store, sources, session, authorize):
             )
             if cur.fetchone():
                 raise HTTPException(409)
-            cur.execute(
-                "insert into wallet_payments(request_id,device_id,wallet_id,tx_hash) values(?,?,?,?)",
-                (body.requestId, device, version[0], tx.hash_hex()),
-            )
-            signer = load_signer(source, sources)
+            if not MAINNET:
+                cur.execute(
+                    "insert into wallet_payments(request_id,device_id,wallet_id,tx_hash) values(?,?,?,?)",
+                    (body.requestId, device, version[0], tx.hash_hex()),
+                )
+            if MAINNET:
+                cur.execute(
+                    "insert into wallet_sign_requests(request_id,device_id,wallet_id,tx_hash,grant_version,expires_at) values(?,?,?,?,?,?)",
+                    (
+                        body.requestId,
+                        device,
+                        version[0],
+                        tx.hash_hex(),
+                        version[1],
+                        item["expiresAt"],
+                    ),
+                )
+            else:
+                signer = load_signer(source, sources)
             if time.time() >= item["expiresAt"]:
                 raise HTTPException(410)
-            tx.sign(signer)
-            signed = tx.to_xdr()
+            if not MAINNET:
+                tx.sign(signer)
+                signed = tx.to_xdr()
+        if MAINNET:
+            signed = request_signature(body.requestId, tx)
         return {"signedXdr": signed, "txHash": tx.hash_hex()}
 
     @app.post("/v1/sign/status")

@@ -287,3 +287,48 @@ async def test_mainnet_select_all_view_only(
     )
     await feed(create_callback_update(123, "wl:" + rid + ":approve", 3))
     call.assert_awaited_with(rid, 123, "approve", ["1", "2"])
+
+
+@pytest.mark.asyncio
+async def test_pwa_deep_links(
+    mock_telegram, router_app_context, router_bot, monkeypatch
+):
+    from types import SimpleNamespace
+    from routers import wallet_container
+
+    rid = "a" * 32
+    call = AsyncMock(
+        return_value=dict(
+            code="123456", fingerprint="a" * 64, label="test", available={}
+        )
+    )
+    dp = router_app_context.dispatcher
+    dp.include_router(make_router(call, mainnet=True, operations=True))
+
+    async def feed(text):
+        await dp.feed_update(
+            router_bot,
+            create_message_update(123, text),
+            session=AsyncMock(),
+            app_context=router_app_context,
+        )
+
+    await feed("/start pwa_" + rid)
+    call.assert_awaited_once_with(rid, 123, "open", [])
+    row = SimpleNamespace(
+        rid=rid,
+        device_id="d",
+        public_key="G" + "B" * 55,
+        recipient="a",
+        destination="remote",
+        use_pin=2,
+    )
+    monkeypatch.setattr(wallet_container, "lookup", AsyncMock(return_value=row))
+    issue = AsyncMock(return_value=True)
+    monkeypatch.setattr(wallet_container, "issue", issue)
+    await feed("/start key_" + rid)
+    await feed("invalid")
+    issue.assert_not_called()
+    await feed("/start key_" + rid)
+    await feed(wallet_container.code(row))
+    assert "пароль" in str(mock_telegram[-1])

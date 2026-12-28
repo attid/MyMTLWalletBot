@@ -64,6 +64,7 @@ async def handle_tx_signed(msg: TxSignedMessage) -> None:
             status = tx_data.get(FIELD_STATUS)
             if status != STATUS_SIGNED:
                 logger.warning(f"TX {tx_id}: unexpected status {status}")
+                return
 
             # Извлекаем fsm_after_send и success_msg
             fsm_after_send_pickled = tx_data.get(FIELD_FSM_AFTER_SEND)
@@ -87,6 +88,9 @@ async def handle_tx_signed(msg: TxSignedMessage) -> None:
             app_context = faststream_tools.APP_CONTEXT
             db_pool = app_context.db_pool
 
+            if tx_data.get("pwa") == "submit":
+                # A later conversation must never redirect this approved transaction.
+                tools = callback_url = wallet_connect = signing_purpose = None
             if signing_purpose == "sep10_auth" and fsm_func_pickled:
                 await state.update_data(sep10_signed_xdr=signed_xdr)
                 fsm_func = jsonpickle.loads(fsm_func_pickled)

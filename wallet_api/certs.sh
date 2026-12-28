@@ -2,7 +2,7 @@
 set -euo pipefail
 umask 077
 root=${WALLET_CERT_ROOT:-wallet_api/.local}
-for role in telegram device; do
+for role in telegram device signer; do
   dir="$root/$role"
   mkdir -p "$dir"/{client,server}
   if test -f "$dir/ready"; then continue; fi
@@ -19,9 +19,9 @@ done
 if [[ "$root" == wallet_api/.local ]]; then mkdir -p "$root/signing"; fi
 if [[ "$root" != wallet_api/.local ]]; then
   # Only the mounted leaf directories are readable by service users.
-  for leaf in device/client device/server telegram/server telegram/client; do
+  for leaf in device/client device/server telegram/server telegram/client signer/server signer/client; do
     owner=10001
-    if [[ "$leaf" == telegram/client ]]; then owner=${WALLET_BOT_UID:-0}; fi
+    if [[ "$leaf" == telegram/client || "$leaf" == signer/server ]]; then owner=${WALLET_BOT_UID:-0}; fi
     chown "$owner" "$root/$leaf" "$root/$leaf"/{ca.pem,cert.pem,key.pem}
     chmod 700 "$root/$leaf"
     chmod 400 "$root/$leaf"/{ca.pem,cert.pem,key.pem}

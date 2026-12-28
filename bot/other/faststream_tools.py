@@ -173,8 +173,21 @@ async def clear_pending_tx(
     deleted_count = 0
 
     async for key in _redis.scan_iter(match=pattern):
-        await _redis.delete(key)
-        deleted_count += 1
+        from redis.exceptions import WatchError
+
+        async with _redis.pipeline() as pipe:
+            try:
+                await pipe.watch(key)
+                if await pipe.hget(key, FIELD_STATUS) not in (
+                    STATUS_PENDING,
+                    STATUS_PENDING.encode(),
+                ):
+                    continue
+                pipe.multi()
+                pipe.delete(key)
+                deleted_count += (await pipe.execute())[0]
+            except WatchError:
+                continue
 
     if deleted_count > 0:
         logger.info(f"Cleared {deleted_count} pending TX for user {user_id}")

@@ -30,7 +30,7 @@ from registry import (
     transaction,
     wallets,
 )
-from web_origin import MAINNET, NETWORK, ORIGIN, RP_ID
+from web_origin import MAINNET, NETWORK, ORIGIN, RP_ID, operations_enabled
 
 app = FastAPI(docs_url=None, redoc_url=None, openapi_url=None)
 
@@ -65,6 +65,9 @@ class Request(Model):
 
 
 class Bot(Request):
+    permissions: dict[str, Literal["payment", "pay_swap", "inbox"]] = Field(
+        default_factory=dict, max_length=100
+    )
     manage_devices: bool = False
     backup_ids: list[str] = Field(default_factory=list, max_length=100)
     owner: int = Field(gt=0, lt=2**63)
@@ -176,18 +179,25 @@ def start(body: Start, request: HttpRequest):
 
 
 def bot(body: Bot):
+    if body.permissions and (
+        not MAINNET or not operations_enabled() or body.action != "approve"
+    ):
+        raise HTTPException(403)
     if MAINNET and (
-        body.action
-        not in {
-            "open",
-            "approve",
-            "deny",
-            "devices",
-            "revoke_device",
-            "revoke_grant",
-            "revoke_all",
-        }
-        or body.backup_ids
+        body.backup_ids
+        or (
+            not operations_enabled()
+            and body.action
+            not in {
+                "open",
+                "approve",
+                "deny",
+                "devices",
+                "revoke_device",
+                "revoke_grant",
+                "revoke_all",
+            }
+        )
     ):
         raise HTTPException(403)
     if body.action in ("cancel_request", "request_status"):
@@ -232,7 +242,14 @@ def bot(body: Bot):
         payment = body.action in ("approve_payment", "approve_swap")
         if payment and not all(live[i]["payment"] for i in body.ids):
             raise HTTPException(403)
+        for i, permission in body.permissions.items():
+            if (
+                i not in body.ids
+                or not live[i]["inbox" if permission == "inbox" else "payment"]
+            ):
+                raise HTTPException(403)
         r.update(
+            permissions=body.permissions,
             payment=payment,
             swap=body.action == "approve_swap",
             backup_ids=body.backup_ids,
@@ -317,7 +334,7 @@ def register(role):
     if role == "telegram":
         app.post("/internal/link")(bot)
 
-        if MAINNET:
+        if MAINNET and not operations_enabled():
             return app
 
         @app.post("/internal/inbox")

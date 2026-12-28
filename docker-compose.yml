@@ -1,6 +1,6 @@
 x-wallet-env: &wallet-env
   WALLET_NETWORK: mainnet
-  WALLET_MAINNET_READONLY: "1"
+  WALLET_MAINNET_READONLY: "${WALLET_MAINNET_READONLY:-1}"
   WALLET_ORIGIN: https://app.eurmtl.me
   WALLET_RP_ID: app.eurmtl.me
 
@@ -30,17 +30,20 @@ services:
     environment:
       <<: *wallet-env
       WALLET_LINKING: "${WALLET_LINKING:-0}"
+      WALLET_BOT_USERNAME: "${WALLET_BOT_USERNAME:-}"
     networks: [wallet-edge, wallet-device]
     depends_on: [link-device]
     volumes: ["${WALLET_TLS_DIR:-/etc/mmwb/wallet}/device/client:/tls:ro"]
 
   link-device:
     <<: *wallet-link
-    networks: [wallet-device, wallet-data, wallet-db]
+    networks: [wallet-device, wallet-data, wallet-db, wallet-sign]
     environment:
       <<: *wallet-db
       LINK_ROLE: device
-    volumes: ["${WALLET_TLS_DIR:-/etc/mmwb/wallet}/device/server:/tls:ro"]
+    volumes:
+      - ${WALLET_TLS_DIR:-/etc/mmwb/wallet}/device/server:/tls:ro
+      - ${WALLET_SIGN_CLIENT_TLS:-wallet-sign-client-empty}:/signer:ro
 
   link-telegram:
     <<: *wallet-link
@@ -49,6 +52,15 @@ services:
       <<: *wallet-db
       LINK_ROLE: telegram
     volumes: ["${WALLET_TLS_DIR:-/etc/mmwb/wallet}/telegram/server:/tls:ro"]
+
+  wallet-dispatch:
+    <<: *wallet-service
+    profiles: [wallet-operations]
+    depends_on: [wallet-redis]
+    environment: *wallet-env
+    networks: [wallet-data, wallet-outbound]
+    secrets: [wallet_redis_password]
+    command: ["./dispatch.py"]
 
   wallet-redis:
     image: redis:7-alpine
@@ -81,12 +93,16 @@ services:
     security_opt: [no-new-privileges:true]
 
   bot:
-    networks: [default, wallet-telegram]
+    networks:
+      default: {}
+      wallet-telegram: {}
+      wallet-sign:
+        aliases: [link-signer]
     build: .
     restart: always
     environment:
       - WALLET_LINKING=${WALLET_LINKING:-0}
-      - WALLET_MAINNET_READONLY=1
+      - WALLET_MAINNET_READONLY=${WALLET_MAINNET_READONLY:-1}
       # === Bot Identity ===
       # Telegram Bot Token (from @BotFather)
       - BOT_TOKEN=123456:ABC-DEF1234ghIkl-zyx57W2v1u123ew11
@@ -159,6 +175,7 @@ services:
       - WEBAPP_URL=https://webapp.example.com
 
     volumes:
+      - ${WALLET_SIGN_SERVER_TLS:-wallet-sign-server-empty}:/run/wallet-signer:ro
       - ${WALLET_BOT_TLS:-wallet-client-empty}:/run/wallet-link:ro
       - ./logs:/app/logs
       - ./data:/app/data
@@ -190,9 +207,13 @@ services:
 volumes:
   redis_data:
 
+  wallet-sign-client-empty:
+  wallet-sign-server-empty:
   wallet-client-empty:
 
 networks:
+  wallet-outbound: {}
+  wallet-sign: {internal: true}
   wallet-edge: {internal: true}
   wallet-device: {internal: true}
   wallet-telegram: {internal: true}

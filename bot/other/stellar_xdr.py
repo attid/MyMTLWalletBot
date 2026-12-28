@@ -268,3 +268,91 @@ def check_xdr(
                 operation, envelope.transaction, free_wallet_public_key
             )
     return envelope
+
+
+def canonical_free_operation(
+    raw: str, sources: tuple[str, ...] | None, network: str
+) -> TransactionEnvelope:
+    """Require an exact single-operation envelope for delegated free signing."""
+    import time
+    import unicodedata
+    from stellar_sdk import Account, Asset, TextMemo, TransactionBuilder
+    from stellar_sdk.operation import (
+        Payment,
+        ChangeTrust,
+        PathPaymentStrictSend,
+        PathPaymentStrictReceive,
+    )
+
+    envelope = check_xdr(
+        raw,
+        network,
+        for_free_account=True,
+        sign_as_source=True,
+        allow_manage_sell_offer=True,
+    )
+    tx = envelope.transaction
+    source = tx.source.account_id
+    (op,) = tx.operations
+    if not tx.preconditions or not tx.preconditions.time_bounds:
+        raise ValueError
+    end = tx.preconditions.time_bounds.max_time
+    if (
+        sources is not None and source not in sources
+    ) or not time.time() < end <= time.time() + 300:
+        raise ValueError
+    builder = TransactionBuilder(Account(source, tx.sequence - 1), network, 100)
+    builder.add_time_bounds(0, end)
+    if isinstance(op, Payment):
+        if (
+            op.asset.issuer == source
+            or Decimal(op.amount) <= 0
+            or op.destination.account_id == source
+        ):
+            raise ValueError
+        builder.append_payment_op(op.destination.account_id, op.asset, op.amount)
+    elif isinstance(op, (PathPaymentStrictSend, PathPaymentStrictReceive)):
+        if op.destination.account_id != source or op.send_asset == op.dest_asset:
+            raise ValueError
+        if isinstance(op, PathPaymentStrictSend):
+            if min(Decimal(op.send_amount), Decimal(op.dest_min)) <= 0:
+                raise ValueError
+            builder.append_path_payment_strict_send_op(
+                source,
+                op.send_asset,
+                op.send_amount,
+                op.dest_asset,
+                op.dest_min,
+                op.path,
+            )
+        else:
+            if min(Decimal(op.send_max), Decimal(op.dest_amount)) <= 0:
+                raise ValueError
+            builder.append_path_payment_strict_receive_op(
+                source,
+                op.send_asset,
+                op.send_max,
+                op.dest_asset,
+                op.dest_amount,
+                op.path,
+            )
+    elif isinstance(op, ManageSellOffer):
+        builder.append_manage_sell_offer_op(
+            op.selling, op.buying, op.amount, op.price, op.offer_id
+        )
+    elif isinstance(op, ChangeTrust):
+        if not isinstance(op.asset, Asset) or op.asset.issuer == source:
+            raise ValueError
+        builder.append_change_trust_op(op.asset, op.limit)
+    else:
+        raise TypeError
+    if isinstance(tx.memo, TextMemo):
+        text = tx.memo.memo_text.decode()
+        if not text or any(
+            unicodedata.category(c).startswith("C") or c in "\u2028\u2029" for c in text
+        ):
+            raise ValueError
+        builder.add_text_memo(text)
+    if builder.build().to_xdr() != raw:
+        raise ValueError
+    return envelope

@@ -10,7 +10,7 @@
     view: "Просмотр",
     inbox: "Заявки",
     payment: "Переводы",
-    swap: "Обмен",
+    swap: "Обмен, ордера и активы",
     backup: "Копии",
   };
   function choose(

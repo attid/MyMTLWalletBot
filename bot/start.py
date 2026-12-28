@@ -138,9 +138,12 @@ async def bot_add_routers(
             and bot.token == config.bot_token.get_secret_value()
             and config.network_passphrase
             == "Public Global Stellar Network ; September 2015"
-            and os.getenv("WALLET_MAINNET_READONLY") == "1"
+            and os.getenv("WALLET_MAINNET_READONLY") in ("0", "1")
         ):
-            dp.include_router(make_router(mainnet=True))
+            operations = os.environ["WALLET_MAINNET_READONLY"] == "0"
+            dp.include_router(make_router(mainnet=True, operations=operations))
+            if operations:
+                dp["free_sign_enabled"] = True
         else:
             logging.error(
                 "Wallet linking disabled: bot and network configuration mismatch"
@@ -271,6 +274,11 @@ async def on_startup(bot: Bot, dispatcher: Dispatcher):
     # triggers shutdown, which must still be able to cancel running workers.
     dispatcher["task_list"] = task_list
 
+    if dispatcher.get("free_sign_enabled"):
+        from infrastructure.services.free_sign import start_free_sign
+
+        dispatcher["free_sign_runner"] = await start_free_sign(app_context.db_pool)
+
     # Internal read-only API (username -> address) for trusted local services.
     internal_api_token = config.internal_api_token
     token_value = (
@@ -293,6 +301,8 @@ async def on_startup(bot: Bot, dispatcher: Dispatcher):
 async def on_shutdown_dispatcher(dispatcher: Dispatcher, bot: Bot):
     app_context: AppContext = dispatcher["app_context"]
 
+    if runner := dispatcher.get("free_sign_runner"):
+        await runner.cleanup()
     # Stop internal API first: refuse new HTTP requests before tearing down
     # DB sessions, Redis and background workers it may still be serving.
     # Its failure must not abort the rest of the shutdown sequence.

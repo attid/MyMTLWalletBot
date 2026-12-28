@@ -1,4 +1,4 @@
-"""Testnet-only Telegram requests. No production Redis keys or server signer."""
+"""Network-bound Telegram requests with local signatures."""
 
 import hashlib
 import json
@@ -20,12 +20,17 @@ from stellar_sdk import (
 )
 from stellar_sdk.exceptions import SdkError
 
-from registry import owner_epoch, transaction
+from registry import WALLETS, owner_epoch, transaction
+from web_origin import MAINNET
+from web_origin import NETWORK as CHAIN
 
-NETWORK = Network.TESTNET_NETWORK_PASSPHRASE
-QUEUE = "inbox:dispatch"
+NETWORK = (
+    Network.PUBLIC_NETWORK_PASSPHRASE if MAINNET else Network.TESTNET_NETWORK_PASSPHRASE
+)
+HORIZON = "https://horizon.stellar.org" if MAINNET else "http://horizon:8081"
+QUEUE = f"inbox:{CHAIN}:dispatch"
 ADDRESS = r"^G[A-Z2-7]{55}$"
-RID = r"^[A-Za-z0-9_-]{32}$"
+RID = r"^(?:[A-Za-z0-9_-]{32}|tg[.][a-f0-9]{29})$"
 
 
 class Model(BaseModel):
@@ -41,11 +46,11 @@ class Payment(Model):
 
 class Reply(Model):
     requestId: str = Field(pattern=RID)
-    signedXdr: str = Field(min_length=1, max_length=2048)
+    signedXdr: str = Field(min_length=1, max_length=26000)
 
 
 def prefix(owner):
-    return f"inbox:testnet:{owner}:"
+    return f"inbox:{CHAIN}:{owner}:"
 
 
 def records(store, owner):
@@ -84,16 +89,14 @@ def build(body, seq):
 def create(store, body):
     with transaction() as cur:
         cur.execute(
-            """select id from mymtlwalletbot where user_id=? and public_key=? and use_pin=10 and free_wallet=0 and need_delete=0""",
+            f"""select id from {WALLETS} where user_id=? and public_key=? {" " if MAINNET else "and use_pin=10"} and free_wallet=0 and need_delete=0""",
             (body.owner, body.source),
         )
         row = cur.fetchone()
         if not row:
             raise HTTPException(403)
     try:
-        r = httpx.get(
-            "http://horizon:8081/accounts/" + body.source, trust_env=False, timeout=6
-        )
+        r = httpx.get(HORIZON + "/accounts/" + body.source, trust_env=False, timeout=6)
         r.raise_for_status()
         data = r.json()
         if data["account_id"] != body.source:
@@ -105,7 +108,7 @@ def create(store, body):
     end = tx.transaction.preconditions.time_bounds.max_time
     item = {
         "requestId": rid,
-        "network": "testnet",
+        "network": CHAIN,
         "purpose": "payment",
         "owner": body.owner,
         "wallet": row[0],
@@ -206,7 +209,7 @@ def verify(item, signed):
             raise ValueError
         key = Keypair.from_public_key(item["source"])
         if (
-            item["network"] != "testnet"
+            item["network"] != CHAIN
             or item["purpose"] != "payment"
             or original.hash_hex() != item["txHash"]
             or original.transaction.source.account_id != key.public_key
@@ -224,13 +227,35 @@ def verify(item, signed):
 
 def allowed(cur, device, owner):
     cur.execute(
-        """select w.id,w.public_key from wallet_device_access g
-        join mymtlwalletbot w on w.id=g.wallet_id
-        where g.device_id=? and w.user_id=? and w.need_delete=0 and w.use_pin=10 and w.free_wallet=0
+        f"""select w.id,w.public_key from wallet_device_access g
+        join {WALLETS} w on w.id=g.wallet_id
+        where g.device_id=? and w.user_id=? and w.need_delete=0 {" " if MAINNET else "and w.use_pin=10"} and w.free_wallet=0
         and g.permission='inbox' and w.public_key=g.address_snapshot""",
         (device, owner),
     )
     return dict(cur.fetchall())
+
+
+def telegram(owner, grants, reply=None):
+    import ssl
+
+    tls = ssl.create_default_context(cafile="/signer/ca.pem")
+    tls.load_cert_chain("/signer/cert.pem", "/signer/key.pem")
+    body = {"owner": owner, "addresses": list(grants.values())}
+    if reply:
+        body.update(reply.model_dump())
+    try:
+        result = httpx.post(
+            "https://link-signer:8444/telegram",
+            json=body,
+            verify=tls,
+            trust_env=False,
+            timeout=4,
+        )
+        result.raise_for_status()
+        return result.json()
+    except (ValueError, httpx.HTTPError):
+        raise HTTPException(503) from None
 
 
 def install(app, store, session, authorize):
@@ -239,8 +264,10 @@ def install(app, store, session, authorize):
         with transaction() as cur:
             _, device, owner = authorize(cur, request, "inbox")
             grants = allowed(cur, device, owner)
+        extra = telegram(owner, grants)["items"] if MAINNET and grants else []
         return {
-            "items": [
+            "items": extra
+            + [
                 visible(i)
                 for i in records(store, owner)
                 if grants.get(i["wallet"]) == i["source"] and i["state"] != "cancelled"
@@ -251,7 +278,6 @@ def install(app, store, session, authorize):
     def reply(body: Reply, request: Request):
         _, (_, owner, _) = session(request)
         key = prefix(owner) + body.requestId
-        raw, item = read(store, key)
         with transaction() as cur:
             owner_epoch(cur, owner)
             binding = (
@@ -261,6 +287,14 @@ def install(app, store, session, authorize):
                 + hashlib.sha256(body.signedXdr.encode()).hexdigest()
             )
             _, device, live = authorize(cur, request, "reply", binding)
+            if body.requestId.startswith("tg."):
+                if not MAINNET or owner != live:
+                    raise HTTPException(403)
+                result = telegram(owner, allowed(cur, device, owner), body)
+                if result.get("state") != "accepted":
+                    raise HTTPException(409)
+                return result
+            raw, item = read(store, key)
             if (
                 owner != live
                 or allowed(cur, device, owner).get(item["wallet"]) != item["source"]

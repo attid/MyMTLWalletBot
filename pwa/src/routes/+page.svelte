@@ -107,13 +107,57 @@
   import Inbox from "../lib/Inbox.svelte";
   import Link from "../lib/Link.svelte";
 
-  import { serverSign, alias, renameGrant, type Grant } from "../lib/link";
+  import * as container from "../lib/device-container";
+  import {
+    serverSign,
+    telegramLink,
+    alias,
+    renameGrant,
+    type Grant,
+  } from "../lib/link";
   let grants = $state<Grant[]>([]),
     remote = $state<Grant>();
+  let wrapped = $state.raw<Awaited<ReturnType<typeof container.record>>>();
+  const personalGrant = $derived(
+    !isTestnet &&
+      remote?.kind === "paid" &&
+      remote.capabilities.includes("inbox"),
+  );
+  const deviceReady = $derived(personalGrant && wrapped?.active === true);
+  const free = $derived(remote?.kind === "free");
+  const signGrant = (g: Grant, raw: string) =>
+    g.kind === "paid" ? container.deviceSign(g, raw) : serverSign(g, raw);
+  async function reread(grant: Grant) {
+    const entry = await container.record(grant);
+    if (remote?.grantId === grant.grantId) wrapped = entry;
+  }
+  async function startContainer(g: Grant, mode: "remote" | "local") {
+    await container.enroll(g, mode);
+    await reread(g);
+  }
+  async function finishContainer(g: Grant) {
+    const local = wrapped?.mode === "local";
+    if (local && password.length < 12)
+      throw new w.PaymentError(
+        "Введите новый локальный пароль от 12 символов.",
+      );
+    try {
+      await container.complete(g, async (secret) => {
+        await w.attach(g.address, secret, password);
+      });
+      if (remote?.grantId !== g.grantId) return;
+      if (local) await select(g.address);
+      else await reread(g);
+      status = local
+        ? "Ключ сохранён на устройстве."
+        : "Подпись на устройстве подключена.";
+    } finally {
+      password = "";
+    }
+  }
   let canPay = $derived(
-    isTestnet &&
-      remote?.kind === "free" &&
-      remote.capabilities.includes("payment"),
+    deviceReady ||
+      (remote?.kind === "free" && remote.capabilities.includes("payment")),
   );
   async function change(rows: Grant[], focus: boolean) {
     grants = rows;
@@ -229,7 +273,7 @@
 
   import type { SwapQuote } from "../lib/swap";
   let canSwap = $derived(
-    ready || !!(canPay && remote?.capabilities.includes("swap")),
+    ready || deviceReady || !!(canPay && remote?.capabilities.includes("swap")),
   );
   const canManageAssets = $derived((ready && !remote) || !!(remote && canSwap));
   let swapQuote = $state<SwapQuote>();
@@ -239,7 +283,7 @@
     slippage = $state("1"),
     receive = $state(false);
   const swapAssets = $derived(assets.filter((x) => x.transfer));
-  const sellAssets = $derived(swapAssets.filter((x) => !remote || x.issuer));
+  const sellAssets = $derived(swapAssets.filter((x) => !free || x.issuer));
   async function openSwap() {
     const version = selectionVersion;
     await refresh();
@@ -399,6 +443,9 @@
   async function select(id: string, grant?: Grant) {
     const sameAddress = id === a;
     remote = grant;
+    wrapped = undefined;
+    if (grant?.kind === "paid" && !isTestnet)
+      void reread(grant).catch(() => {});
     if (deadline && Date.now() >= deadline) w.lock();
     resetScreen();
     group = w.groupInfo(id);
@@ -608,7 +655,7 @@
     }
     if (attaching) {
       const id = a;
-      if (!watch || (remote && remote.kind !== "watch")) return;
+      if (!watch || remote?.kind === "free") return;
       const input = mode === "Импорт" ? secret : files?.[0];
       if (!input) return;
       try {
@@ -1022,10 +1069,17 @@
           {#key grants}<Inbox
               bind:reviewing
               {grants}
-              active={ready ? a : ""}
+              active={deviceReady || ready ? a : ""}
               local={accounts.filter((id) => !w.readonly(id))}
               {select}
-              sign={w.approve}
+              cosign={(id, raw) =>
+                deviceReady && remote
+                  ? container.deviceSign(remote, raw)
+                  : w.cosign(id, raw)}
+              sign={(id, raw) =>
+                deviceReady && remote
+                  ? container.deviceSign(remote, raw)
+                  : w.approve(id, raw)}
               settled={async (source) => {
                 if (source === a) await refresh();
               }}
@@ -1043,7 +1097,9 @@
           <small>
             {remote
               ? canPay
-                ? "СЕРВЕР · PASSKEY"
+                ? deviceReady
+                  ? "НА УСТРОЙСТВЕ · PASSKEY"
+                  : "СЕРВЕР · PASSKEY"
                 : "СЕРВЕР · ПРОСМОТР"
               : watch
                 ? "ТОЛЬКО ПРОСМОТР"
@@ -1072,7 +1128,7 @@
               </svg>Получить
             </button>{#if ready || canPay}<button
                 onclick={() => {
-                  if (canPay) {
+                  if (free) {
                     resetDraft();
                     asset =
                       assets.find(
@@ -1115,13 +1171,81 @@
               ...group.members.map((id) => w.timeout(id)),
             )} с
           </p>{/if}
-        {#if remote?.kind === "watch" || (!remote && watch)}
+        {#if remote?.kind === "watch" || remote?.kind === "paid" || (!remote && watch)}
           <section>
             <b>Подпись на этом устройстве</b>
             {#if remote}<p>
-                В Telegram останутся наблюдение и уведомления. Отзыв устройства
-                не удалит локальный ключ.
+                Настройки кошелька в Telegram сохранятся. Отзыв устройства не
+                удалит локальный ключ.
               </p>{/if}
+            {#if personalGrant && remote}
+              {#if !wrapped}
+                <p>Где хранить ключ? Исходный кошелёк в Telegram сохранится.</p>
+                <button
+                  onclick={() => run(() => startContainer(remote!, "remote"))}
+                >
+                  На сервере · получать при каждой подписи
+                </button>
+                {#if !hasKey}<button
+                    onclick={() => run(() => startContainer(remote!, "local"))}
+                  >
+                    На устройстве · перенести из Telegram
+                  </button>{/if}
+              {:else}
+                {#if wrapped.active}
+                  <p>
+                    Ключ зашифрован для этого устройства. Для подписи
+                    потребуется сеть.
+                  </p>
+                {:else}
+                  <p>
+                    Откройте личный чат с ботом. Введите код только для своего
+                    запроса в течение 5 минут.
+                  </p>
+                  {#if telegramLink("key_" + wrapped.rid)}<a
+                      target="_blank"
+                      rel="noreferrer"
+                      href={telegramLink("key_" + wrapped.rid)}
+                    >
+                      Открыть Telegram
+                    </a>{/if}
+                  <code>/pwakey key_{wrapped.rid}</code>
+                  <p>Код подтверждения · <strong>{wrapped.code}</strong></p>
+                  {#if wrapped.mode === "local"}<label>
+                      Новый локальный пароль от 12 символов<input
+                        type="password"
+                        autocomplete="new-password"
+                        bind:value={password}
+                      />
+                    </label>{/if}
+                  <button onclick={() => run(() => finishContainer(remote!))}>
+                    Завершить подключение
+                  </button>
+                {/if}
+                <button
+                  class="secondary"
+                  onclick={() =>
+                    run(async () => {
+                      if (
+                        window.confirm(
+                          "Удалить контейнер этого устройства? Исходный кошелёк в Telegram сохранится.",
+                        )
+                      ) {
+                        const g = remote!;
+                        await container.remove(g);
+                        await reread(g);
+                      }
+                    })}
+                >
+                  Отключить контейнер
+                </button>
+              {/if}
+            {:else if remote?.kind === "paid" && !isTestnet}
+              <p>
+                Для переноса через бота при привязке выберите «Заявки на
+                подпись».
+              </p>
+            {/if}
             {#if hasKey}
               <button onclick={() => run(() => select(a))}>
                 Перейти к локальному кошельку
@@ -1413,7 +1537,9 @@
           {#if remote}<p>
               Название хранится на этом устройстве. Доступны баланс, история и
               получение средств. {canPay
-                ? "Переводы токенов подтверждаются через Passkey."
+                ? deviceReady
+                  ? "Каждая подпись требует Passkey и соединения с сервером."
+                  : "Переводы токенов подтверждаются через Passkey."
                 : "Серверная подпись отключена."}
             </p>{:else}<Security
               {w}
@@ -1539,7 +1665,7 @@
             <Orders
               account={a}
               editable={canManageAssets}
-              tokenOnly={!!remote}
+              tokenOnly={free}
               review={(draft) => {
                 if (!canManageAssets || screen !== "Ордера") return;
                 const view = w.inspectXdr(draft.raw, a);
@@ -1654,7 +1780,7 @@
                     ? "Проверьте обмен"
                     : "Подписать XDR или SEP-7"}
           </h2>
-          <p>Подписант · {remote ? "Сервер" : "На устройстве"}</p>
+          <p>Подписант · {free ? "Сервер" : "На устройстве"}</p>
           <code>{a}</code>
           {#if !envelope}
             <label>
@@ -1720,7 +1846,7 @@
                 указана. Использовать {networkLabel}
               </label>{/if}
             <p>
-              {remote
+              {free
                 ? canSwap
                   ? "Сервер принимает одну операцию. Перевод токена, обмен, ордер или трастлайн."
                   : "Сервер принимает одиночный платёж."
@@ -1853,7 +1979,7 @@
                       if (envelope !== current || !canManageAssets) return;
                     }
                     const result = remote
-                      ? await serverSign(remote, current.raw)
+                      ? await signGrant(remote, current.raw)
                       : w.cosign(a, current.raw);
                     if (envelope === current && screen === "Подписать")
                       signed = result;
@@ -1889,7 +2015,7 @@
             <h2>Перевод</h2>
             <label>
               Актив<select bind:value={asset} onchange={resetDraft}>
-                {#if !remote}<option value="native">
+                {#if !free}<option value="native">
                     XLM · Stellar
                   </option>{:else}<option disabled value="">
                     Выберите токен
@@ -1904,7 +2030,7 @@
             {#if asset && asset !== "native"}<code>
                 Эмитент · {assets.find((x) => x.id === asset)?.issuer}
               </code>{/if}
-            {#if remote}<p>
+            {#if free}<p>
                 Бесплатный кошелёк · можно переводить только токены. XLM нужны
                 для комиссии.
               </p>{/if}<button onclick={() => run(refresh)}>
@@ -1997,7 +2123,7 @@
                     const current = draft!;
                     const grant = remote;
                     const result = grant
-                      ? await serverSign(grant, current.raw)
+                      ? await signGrant(grant, current.raw)
                       : w.approve(a, current.raw);
                     if (draft === current && remote?.grantId === grant?.grantId)
                       signed = result;

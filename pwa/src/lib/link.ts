@@ -1,5 +1,5 @@
-import { isTestnet } from "./stellar-network";
-import { Keypair, Networks, Transaction } from "@stellar/stellar-sdk/base";
+import { isTestnet, networkPassphrase } from "./stellar-network";
+import { Keypair, Transaction } from "@stellar/stellar-sdk/base";
 import { check, review, PaymentError } from "./domain";
 import { get, update } from "idb-keyval";
 export const linkNetwork = isTestnet ? "testnet" : "mainnet";
@@ -15,6 +15,12 @@ export const decode = (s: string) =>
   Uint8Array.from(atob(s.replaceAll("-", "+").replaceAll("_", "/")), (c) =>
     c.charCodeAt(0),
   );
+let bot = "";
+export function telegramLink(payload: string) {
+  return bot && /^[A-Za-z0-9_-]{1,64}$/.test(payload)
+    ? "https://t.me/" + bot + "?start=" + payload
+    : "";
+}
 export async function available() {
   if (!isTestnet && location.origin !== "https://app.eurmtl.me") return false;
   if (
@@ -31,9 +37,15 @@ export async function available() {
   });
   if (!r.ok) return false;
   const caps = await r.json();
+  bot =
+    !isTestnet &&
+    typeof caps.bot === "string" &&
+    /^[a-zA-Z0-9_]{2,29}bot$/i.test(caps.bot)
+      ? caps.bot
+      : "";
   return (
     caps.network === linkNetwork &&
-    (isTestnet || caps.signing === false) &&
+    (isTestnet || typeof caps.signing === "boolean") &&
     caps.linking === true &&
     caps.origin === location.origin &&
     caps.rpId === location.hostname
@@ -329,7 +341,14 @@ export async function session(action: "wallets" | "logout") {
   if (!isTestnet)
     check(
       result.wallets.every(
-        (g) => g.capabilities.length === 1 && g.capabilities[0] === "view",
+        (g) =>
+          g.capabilities.includes("view") &&
+          g.capabilities.every(
+            (c) =>
+              c === "view" ||
+              ((g.kind === "watch" || g.kind === "paid") && c === "inbox") ||
+              (g.kind === "free" && (c === "payment" || c === "swap")),
+          ),
       ),
     );
   return result;
@@ -347,7 +366,7 @@ export async function serverSign(grant: Grant, raw: string) {
   check(
     binding && grant.kind === "free" && grant.capabilities.includes("payment"),
   );
-  const tx = new Transaction(raw, Networks.TESTNET);
+  const tx = new Transaction(raw, networkPassphrase);
   const hash = Array.from(tx.hash(), (b) =>
     b.toString(16).padStart(2, "0"),
   ).join("");
@@ -369,7 +388,7 @@ export async function serverSign(grant: Grant, raw: string) {
       "SHA-256",
       new TextEncoder().encode(
         [
-          "mtl-testnet",
+          domain,
           "payment",
           item.requestId,
           binding.device,
@@ -380,7 +399,7 @@ export async function serverSign(grant: Grant, raw: string) {
     ),
   );
   check(
-    item.network === "testnet" &&
+    item.network === linkNetwork &&
       item.finalXdr === raw &&
       item.txHash === hash &&
       item.challenge === expected &&
@@ -416,7 +435,7 @@ export async function serverSign(grant: Grant, raw: string) {
       );
     throw error;
   }
-  const signed = new Transaction(result.signedXdr, Networks.TESTNET);
+  const signed = new Transaction(result.signedXdr, networkPassphrase);
   const key = Keypair.fromPublicKey(grant.address);
   check(
     result.txHash === hash &&
@@ -437,15 +456,22 @@ export type InboxItem = {
   unsignedXdr: string;
   txHash: string;
   expires: number;
-  state: "pending" | "queued" | "sending" | "sent" | "rejected" | "unknown";
+  state:
+    | "pending"
+    | "accepted"
+    | "queued"
+    | "sending"
+    | "sent"
+    | "rejected"
+    | "unknown";
 };
 const hex = (bytes: Uint8Array) =>
   Array.from(bytes, (b) => b.toString(16).padStart(2, "0")).join("");
 export function reviewRequest(item: InboxItem) {
   const details = review(item.unsignedXdr, item.source);
-  const tx = new Transaction(item.unsignedXdr, Networks.TESTNET);
+  const tx = new Transaction(item.unsignedXdr, networkPassphrase);
   check(
-    item.network === "testnet" &&
+    item.network === linkNetwork &&
       item.purpose === "payment" &&
       !details.issuer &&
       !details.memo &&

@@ -8,7 +8,7 @@ import firebirdsql
 from fastapi import HTTPException
 from stellar_sdk import Keypair
 
-from web_origin import MAINNET, NETWORK
+from web_origin import MAINNET, NETWORK, operations_enabled
 
 WALLETS = "wallet_public_accounts" if MAINNET else "mymtlwalletbot"
 
@@ -68,14 +68,15 @@ def initialize():
 
 
 def signer_addresses():
+    # None selects Mainnet database authorization. Empty tuple disables signing.
     if MAINNET:
-        return ()
+        return None if operations_enabled() else ()
     raw = os.getenv("TESTNET_SIGNER")
     if not raw:
         return ()
     addresses = tuple(Keypair.from_public_key(a).public_key for a in raw.split(","))
     if len(set(addresses)) != len(addresses):
-        raise ValueError("Duplicate Testnet signer")
+        raise ValueError("Duplicate signer")
     return addresses
 
 
@@ -87,7 +88,7 @@ def wallets(cur, owner, lock=False):
     )
     rows = cur.fetchall()
     signers = signer_addresses()
-    if signers:
+    if signers != ():
         from free_wallet_rules import FREE_WALLET_LIMIT
 
         if sum(free == 1 for _, _, free, _ in rows) > FREE_WALLET_LIMIT:
@@ -95,9 +96,11 @@ def wallets(cur, owner, lock=False):
     return {
         str(i): {
             "address": a,
-            "inbox": not MAINNET and free == 0 and pin == 10,
+            "inbox": (not MAINNET or operations_enabled())
+            and free == 0
+            and (MAINNET or pin == 10),
             "backup": not MAINNET and free == 0 and pin == 10,
-            "payment": free == 1 and pin == 0 and a in signers,
+            "payment": free == 1 and pin == 0 and (signers is None or a in signers),
             "kind": "просмотр" if pin == 10 else "бесплатный" if free else "платный",
         }
         for i, a, free, pin in rows
@@ -148,7 +151,9 @@ def commit_grants(rid, device, record, cred):
                     device,
                     int(i),
                     v["address"],
-                    ("pay_swap" if record.get("swap") else "payment")
+                    record["permissions"][i]
+                    if i in record.get("permissions", {})
+                    else ("pay_swap" if record.get("swap") else "payment")
                     if record.get("payment") and v["payment"]
                     else "inbox"
                     if record.get("inbox") and v["inbox"]

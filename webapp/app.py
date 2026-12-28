@@ -21,11 +21,8 @@ from shared.constants import (
     FIELD_UNSIGNED_XDR,
     FIELD_MEMO,
     FIELD_STATUS,
-    FIELD_SIGNED_XDR,
     FIELD_SUB_INVOCATION_SUMMARY,
     STATUS_PENDING,
-    STATUS_SIGNED,
-    QUEUE_TX_SIGNED,
     FIELD_SEALEDBOX_CIPHERTEXT,
     FIELD_SEALEDBOX_OUTPUT_FILENAME,
     FIELD_SEALEDBOX_PLAINTEXT,
@@ -39,7 +36,6 @@ from shared.constants import (
 from shared.schemas import (
     SealedBoxCompletedMessage,
     SealedBoxRelayMessage,
-    TxSignedMessage,
 )
 
 
@@ -242,18 +238,14 @@ async def submit_signed_transaction(
     elif BOT_TOKEN:
         raise HTTPException(status_code=401, detail="Telegram auth required")
 
-    # Update TX with signed XDR
-    await redis_client.hset(
-        tx_key,
-        mapping={
-            FIELD_SIGNED_XDR: request.signed_xdr,
-            FIELD_STATUS: STATUS_SIGNED,
-        },
-    )
+    from shared.claim import claim
 
-    # Push to queue for bot to process
-    message = TxSignedMessage(tx_id=tx_id, user_id=tx_user_id)
-    await redis_client.lpush(QUEUE_TX_SIGNED, message.model_dump_json())
+    if not await claim(
+        redis_client, tx_id, tx_user_id, tx_data[FIELD_UNSIGNED_XDR], request.signed_xdr
+    ):
+        raise HTTPException(
+            status_code=409, detail="Transaction expired or already answered"
+        )
 
     logger.info(f"TX {tx_id} signed by user {tx_user_id}")
     return {"success": True, "tx_id": tx_id}

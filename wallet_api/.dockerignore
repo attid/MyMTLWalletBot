@@ -9,3 +9,7 @@
 !dispatch.py
 !backups.py
 !web_origin.py
+
+!free_wallet_rules.py
+!stellar_xdr.py
+!containers.py

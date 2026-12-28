@@ -8,6 +8,7 @@
 
   import {
     linkNetwork,
+    telegramLink,
     available,
     recoverLink,
     existing,
@@ -241,6 +242,13 @@
             ? "тестовым ботом"
             : "ботом MTL"}. Срок действия — 2 минуты.
         </p>
+        {#if telegramLink("pwa_" + pending.rid)}<a
+            href={telegramLink("pwa_" + pending.rid)}
+            target="_blank"
+            rel="noreferrer"
+          >
+            Открыть Telegram
+          </a>{/if}
         <code>/linkwallet {pending.rid}</code>
         <button
           onclick={async () => {
@@ -262,7 +270,10 @@
         <label>
           Название устройства<input maxlength="40" bind:value={label} />
         </label>
-        <p>Выберите в боте кошельки для просмотра. Подпись отключена.</p>
+        <p>
+          Выберите кошельки и права в боте. Для личной подписи нужен ключ на
+          этом устройстве.
+        </p>
       {/if}
       {#if message}<p role="alert">{message}</p>{/if}
       <button disabled={busy || !label.trim()} onclick={act}>

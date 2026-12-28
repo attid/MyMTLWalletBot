@@ -151,6 +151,10 @@ jobs:
           username: ${{ github.actor }}
           password: ${{ secrets.GITHUB_TOKEN }}
 
+      - name: Include shared free wallet policy
+        if: matrix.name == 'wallet-api'
+        run: cp bot/core/domain/free_wallet_rules.py bot/other/stellar_xdr.py wallet_api/
+
       - name: Build and push ${{ matrix.name }} image
         uses: docker/build-push-action@c3c9e263c25d99ce0380d002d59b67737d91b0dc # v7
         with:

@@ -1,3 +1,4 @@
+import os
 import asyncio
 from datetime import datetime, timedelta
 from html import escape
@@ -218,6 +219,67 @@ async def cmd_yes_send(
     await callback.answer()
 
 
+def pwa_submission(data: dict) -> bool:
+    return (
+        os.getenv("WALLET_LINKING") == "1"
+        and os.getenv("WALLET_MAINNET_READONLY") == "0"
+        and data.get("signing_purpose")
+        in (None, "payment", "swap", "trade", "asset_trustline", "generic")
+        and not any(
+            data.get(k)
+            for k in (
+                "tools",
+                "callback_url",
+                "wallet_connect",
+                "fsm_func",
+            )
+        )
+    )
+
+
+@router.callback_query(F.data.startswith("pwa_submit:"))
+async def choose_pwa(
+    callback: types.CallbackQuery,
+    state: FSMContext,
+    session: AsyncSession,
+    app_context: AppContext,
+):
+    data = await state.get_data()
+    user = callback.from_user.id
+    ref = (callback.data or "").partition(":")[2]
+    if (
+        not callback.message
+        or callback.message.chat.id != user
+        or not ref
+        or ref != data.get("pwa_offer")
+        or ref != data.get("decode_tx_id")
+        or not pwa_submission(data)
+        or await state.get_state()
+        not in (PinState.sign_and_send, PinState.ask_password)
+    ):
+        await callback.answer("Заявка устарела")
+        return
+    repo = app_context.repository_factory.get_wallet_repository(session)
+    wallet = await repo.get_default_wallet(user)
+    if not wallet or wallet.is_free:
+        await callback.answer("Недоступно для этого кошелька")
+        return
+    from infrastructure.services.pwa_requests import offer
+
+    if not await offer(user, ref, wallet.public_key, data["xdr"], data):
+        await callback.answer("Заявка устарела")
+        return
+    await state.set_state(None)
+    await state.update_data(pin="", pwa_offer=None)
+    await callback.answer()
+    await send_message(
+        session,
+        user,
+        "Откройте «На подпись» в MTL Wallet. После подписи бот отправит транзакцию.",
+        app_context=app_context,
+    )
+
+
 async def cmd_ask_pin(
     session: AsyncSession,
     chat_id: int,
@@ -288,6 +350,30 @@ async def cmd_ask_pin(
             wallet_address=user_account,
         )
 
+    offer_id = None
+    if (
+        decode_tx_id
+        and current_state == PinState.sign_and_send
+        and pwa_submission(data)
+    ):
+        wallet = await app_context.repository_factory.get_wallet_repository(
+            session
+        ).get_default_wallet(chat_id)
+        if wallet and not wallet.is_free and wallet.public_key == user_account:
+            offer_id = decode_tx_id
+            await state.update_data(pwa_offer=offer_id)
+
+    def with_pwa(keyboard):
+        if not offer_id:
+            return keyboard
+        button = types.InlineKeyboardButton(
+            text="Подписать и отправить через PWA",
+            callback_data=f"pwa_submit:{offer_id}",
+        )
+        return keyboard.model_copy(
+            update={"inline_keyboard": [[button], *keyboard.inline_keyboard]}
+        )
+
     if pin_type == 1:  # pin
         if sign_header:
             body = (
@@ -314,8 +400,8 @@ async def cmd_ask_pin(
             session,
             chat_id,
             body,
-            reply_markup=get_kb_pin(
-                data, chat_id, decode_tx_id, app_context=app_context
+            reply_markup=with_pwa(
+                get_kb_pin(data, chat_id, decode_tx_id, app_context=app_context)
             ),
             app_context=app_context,
         )
@@ -348,8 +434,10 @@ async def cmd_ask_pin(
             session,
             chat_id,
             body,
-            reply_markup=get_signing_return_keyboard(
-                chat_id, decode_tx_id, app_context=app_context
+            reply_markup=with_pwa(
+                get_signing_return_keyboard(
+                    chat_id, decode_tx_id, app_context=app_context
+                )
             ),
             app_context=app_context,
         )
@@ -375,8 +463,8 @@ async def cmd_ask_pin(
             session,
             chat_id,
             body,
-            reply_markup=get_kb_nopassword(
-                chat_id, decode_tx_id, app_context=app_context
+            reply_markup=with_pwa(
+                get_kb_nopassword(chat_id, decode_tx_id, app_context=app_context)
             ),
             app_context=app_context,
         )
@@ -404,6 +492,12 @@ async def cmd_ask_pin(
         )
         await state.update_data(decode_tx_id=tx_id)
 
+        offered = False
+        if pwa_submission(data) and current_state == PinState.sign_and_send:
+            from infrastructure.services.pwa_requests import offer
+
+            offered = await offer(chat_id, tx_id, user_account, xdr, data)
+
         # Показываем кнопку WebApp. Если есть Soroban-превью — используем уже
         # собранный sign_header (он равен biometric_sign_prompt(preview)),
         # иначе берём обычный шаблон c memo.
@@ -421,7 +515,8 @@ async def cmd_ask_pin(
         await send_message(
             session,
             chat_id,
-            text,
+            text
+            + ("\nМожно также открыть «На подпись» в MTL Wallet." if offered else ""),
             reply_markup=webapp_sign_keyboard(tx_id, chat_id, app_context),
             app_context=app_context,
         )

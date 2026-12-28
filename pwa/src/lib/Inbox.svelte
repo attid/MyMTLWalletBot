@@ -1,4 +1,8 @@
 <script lang="ts">
+  import { inspectXdr } from "./external";
+  import { check } from "./domain";
+  import { linkNetwork } from "./link";
+  import { networkLabel } from "./stellar-network";
   import { inbox, reviewRequest, type Grant, type InboxItem } from "./link";
   import { onMount } from "svelte";
   let {
@@ -8,6 +12,7 @@
     local,
     select,
     sign,
+    cosign,
     settled,
     run,
   }: {
@@ -16,13 +21,14 @@
     active: string;
     local: string[];
     select: (id: string) => Promise<void>;
-    sign: (a: string, raw: string) => string;
+    cosign: (a: string, raw: string) => string | Promise<string>;
+    sign: (a: string, raw: string) => string | Promise<string>;
     settled: (source: string) => Promise<void>;
     run: (fn: () => Promise<void>) => Promise<void>;
   } = $props();
   let items = $state<InboxItem[]>([]),
     selected = $state<
-      InboxItem & { details: ReturnType<typeof reviewRequest> }
+      InboxItem & { details: ReturnType<typeof reviewInbox> }
     >(),
     message = $state(""),
     loading = $state(false),
@@ -34,10 +40,11 @@
     };
   });
   const states = {
+    accepted: "Подпись передана боту",
     pending: "Ожидает подписи",
     queued: "В очереди",
     sending: "Отправляется",
-    sent: "Подтверждено в Testnet",
+    sent: "Подтверждено в " + networkLabel,
     rejected: "Отклонено",
     unknown: "Проверьте хеш в Horizon перед повтором",
   };
@@ -45,7 +52,7 @@
     grants.some(
       (g) =>
         g.address === id &&
-        g.kind === "watch" &&
+        (g.kind === "watch" || g.kind === "paid") &&
         g.capabilities.includes("inbox"),
     );
   async function load() {
@@ -114,10 +121,34 @@
       clearInterval(timer);
     };
   });
+  function reviewInbox(item: InboxItem) {
+    if (item.purpose !== "telegram") return reviewRequest(item);
+    const view = inspectXdr(item.unsignedXdr, item.source);
+    check(
+      linkNetwork === "mainnet" &&
+        item.network === linkNetwork &&
+        item.requestId.startsWith("tg.") &&
+        view.source === item.source &&
+        view.hash === item.txHash &&
+        item.expires > Date.now() / 1000,
+    );
+    return view;
+  }
   async function confirm(item: InboxItem) {
     if (!allowed(item.source) || item.source !== active) return;
-    reviewRequest(item);
-    const signedXdr = sign(item.source, item.unsignedXdr);
+    const details = reviewInbox(item);
+    if (
+      "highFee" in details &&
+      details.highFee &&
+      !window.confirm(
+        "Высокая комиссия " + details.feeXlm + " XLM. Подтвердить?",
+      )
+    )
+      return;
+    const signedXdr = await (item.purpose === "telegram" ? cosign : sign)(
+      item.source,
+      item.unsignedXdr,
+    );
     selected = undefined;
     version++;
     loading = true;
@@ -150,16 +181,34 @@
         {#if item.state !== "pending"}
           <code>{item.txHash}</code>
         {:else if selected?.requestId === item.requestId}
-          <h2>{selected.details.amount} XLM</h2>
-          Отправитель<code>{item.source}</code>
-          Получатель<code>{selected.details.to}</code>
-          <p>
-            Без Memo · комиссия 0.0000100 XLM<br />№ {selected.details.sequence} ·
-            до {new Date(selected.details.expires).toLocaleTimeString("ru")}
-          </p>
+          {#if "operations" in selected.details}
+            <h2>Подписать и отправить через бота</h2>
+            Отправитель<code>{item.source}</code>
+            {#each selected.details.operations as op, i}
+              <h3>{i + 1}. {op.title}</h3>
+              {#each op.lines as line}<p><bdi>{line}</bdi></p>{/each}
+            {/each}
+            <p>Memo · <bdi>{selected.details.note}</bdi></p>
+            <p>
+              Комиссия {selected.details.feeXlm} XLM · № {selected.details
+                .sequence}
+            </p>
+            <p>Срок транзакции · {selected.details.expires}</p>
+            <code>{item.txHash}</code>
+          {:else}
+            <h2>{selected.details.amount} XLM</h2>
+            Отправитель<code>{item.source}</code>
+            Получатель<code>{selected.details.to}</code>
+            <p>
+              Без Memo · комиссия 0.0000100 XLM<br />№ {selected.details
+                .sequence} · до {new Date(
+                selected.details.expires,
+              ).toLocaleTimeString("ru")}
+            </p>
+          {/if}
           {#if active === item.source}
             <button disabled={loading} onclick={() => run(() => confirm(item))}>
-              Подписать и отправить в Testnet
+              Подписать и отправить в {networkLabel}
             </button>
           {:else if local.includes(item.source)}
             <button onclick={() => run(() => select(item.source))}>
@@ -180,7 +229,7 @@
             disabled={loading}
             onclick={() => {
               try {
-                selected = { ...item, details: reviewRequest(item) };
+                selected = { ...item, details: reviewInbox(item) };
                 message = "";
               } catch {
                 message =
@@ -188,7 +237,9 @@
               }
             }}
           >
-            Проверить платёж
+            {item.purpose === "telegram"
+              ? "Проверить транзакцию"
+              : "Проверить платёж"}
           </button>
         {/if}
       </div>

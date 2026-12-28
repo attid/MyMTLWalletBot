@@ -1,7 +1,7 @@
-"""One-shot Testnet Horizon dispatcher. Never replay on uncertain delivery."""
+#!/usr/bin/env python3
+"""One-shot Horizon dispatcher. Never replay on uncertain delivery."""
 
 import json
-import os
 import time
 
 import httpx
@@ -9,6 +9,7 @@ import redis
 from fastapi import HTTPException
 
 from inbox import QUEUE, verify
+from web_origin import MAINNET, operations_enabled
 
 
 def deliver(store, key, signed):
@@ -34,7 +35,9 @@ def deliver(store, key, signed):
         if time.time() >= item["expires"]:
             raise HTTPException(410)
         r = httpx.post(
-            "https://horizon-testnet.stellar.org/transactions",
+            "https://horizon.stellar.org/transactions"
+            if MAINNET
+            else "https://horizon-testnet.stellar.org/transactions",
             data={"tx": signed},
             timeout=25,
             trust_env=False,
@@ -54,9 +57,16 @@ def deliver(store, key, signed):
 
 
 if __name__ == "__main__":
-    if os.environ.get("WALLET_NETWORK") != "testnet":
-        raise RuntimeError("Testnet only")
-    store = redis.Redis(host="redis", decode_responses=True)
+    if MAINNET:
+        if not operations_enabled():
+            raise RuntimeError("Mainnet inbox disabled")
+        from link import redis_password
+
+        store = redis.Redis(
+            host="wallet-redis", password=redis_password(), decode_responses=True
+        )
+    else:
+        store = redis.Redis(host="redis", decode_responses=True)
     # Single dispatcher. Recover the reserved job before claiming another.
     processing = QUEUE + ":processing"
     while True:

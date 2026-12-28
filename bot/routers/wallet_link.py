@@ -29,6 +29,7 @@ class Exchange(Protocol):
         *,
         backup_ids: list[str] | None = None,
         manage_devices: bool = False,
+        permissions: dict[str, str] | None = None,
     ) -> dict[str, Any]: ...
 
 
@@ -40,9 +41,12 @@ async def exchange(
     *,
     backup_ids: list[str] | None = None,
     manage_devices: bool = False,
+    permissions: dict[str, str] | None = None,
 ) -> dict[str, Any]:
     path = "link"
     payload: dict[str, Any] = {"rid": rid, "owner": owner, "action": action, "ids": ids}
+    if permissions:
+        payload["permissions"] = permissions
     if manage_devices:
         payload["manage_devices"] = True
     if backup_ids:
@@ -68,10 +72,23 @@ async def exchange(
             return await result.json()
 
 
-def make_router(call: Exchange = exchange, *, mainnet: bool = False) -> Router:
+def make_router(
+    call: Exchange = exchange, *, mainnet: bool = False, operations: bool = False
+) -> Router:
+    custom = mainnet and operations
+    labels = {
+        "view": "Просмотр",
+        "payment": "Переводы",
+        "pay_swap": "Переводы, обмен, ордера, активы",
+        "inbox": "Заявки на подпись",
+    }
     network = "Mainnet" if mainnet else "Testnet"
     router = Router(name=network.lower() + "-link")
     router.message.filter(F.chat.type == "private")
+    if custom:
+        from routers.wallet_container import install
+
+        install(router)
 
     async def render(
         session: AsyncSession,
@@ -90,6 +107,17 @@ def make_router(call: Exchange = exchange, *, mainnet: bool = False) -> Router:
             eligible = {
                 i for i in selected if not mainnet and available[i].get("backup")
             }
+            rights = dict(data.get("link_rights", {})) if custom else {}
+            if action.startswith("right.") and custom:
+                i = action[6:]
+                if i not in selected:
+                    return
+                modes = ["view"]
+                if available[i].get("payment"):
+                    modes.extend(["payment", "pay_swap"])
+                if available[i].get("inbox"):
+                    modes.append("inbox")
+                rights[i] = modes[(modes.index(rights.get(i, "view")) + 1) % len(modes)]
             backups = set(data.get("link_backups", []))
             management = bool(data.get("link_management"))
             token = data.get("link_backup_token")
@@ -98,7 +126,7 @@ def make_router(call: Exchange = exchange, *, mainnet: bool = False) -> Router:
                 if (
                     not token
                     or supplied != token
-                    or not (backups or management)
+                    or not (backups or management or rights)
                     or not backups <= eligible
                 ):
                     return
@@ -108,7 +136,7 @@ def make_router(call: Exchange = exchange, *, mainnet: bool = False) -> Router:
                     "pay": "approve_payment",
                     "swap": "approve_swap",
                 }[mode]
-            elif (backups or management) and action.startswith("approve"):
+            elif (backups or management or rights) and action.startswith("approve"):
                 return
             if mainnet and action in (
                 "approve_payment",
@@ -124,7 +152,16 @@ def make_router(call: Exchange = exchange, *, mainnet: bool = False) -> Router:
                 "deny",
             ):
                 if action == "deny" or selected:
-                    if management and action != "deny":
+                    if rights and action == "approve":
+                        await call(
+                            rid,
+                            user,
+                            action,
+                            sorted(selected),
+                            permissions=rights,
+                            manage_devices=management,
+                        )
+                    elif management and action != "deny":
                         await call(
                             rid,
                             user,
@@ -163,9 +200,13 @@ def make_router(call: Exchange = exchange, *, mainnet: bool = False) -> Router:
                 backups.symmetric_difference_update([action[5:]])
             backups.intersection_update(eligible & selected)
             management = management and bool(selected)
-            token = secrets.token_urlsafe(9) if backups or management else None
+            rights = {i: p for i, p in rights.items() if i in selected and p != "view"}
+            token = (
+                secrets.token_urlsafe(9) if backups or management or rights else None
+            )
             await state.update_data(
                 link_request=rid,
+                link_rights=rights,
                 link_selection=sorted(selected),
                 link_backups=sorted(backups),
                 link_backup_token=token,
@@ -190,6 +231,10 @@ def make_router(call: Exchange = exchange, *, mainnet: bool = False) -> Router:
                         button(f"{'☑' if i in backups else '☐'} Копии", "copy." + i)
                     )
                 buttons.append(row)
+                if custom and i in selected and (v.get("payment") or v.get("inbox")):
+                    buttons.append(
+                        [button("↳ " + labels[rights.get(i, "view")], "right." + i)]
+                    )
             buttons.append([button("Выбрать все", "all"), button("Отмена", "deny")])
             if selected:
                 buttons.append(
@@ -206,7 +251,10 @@ def make_router(call: Exchange = exchange, *, mainnet: bool = False) -> Router:
                 buttons.append(
                     [
                         button(
-                            "Просмотр" + suffix if token else "Только просмотр",
+                            ("Подтвердить выбранные права" if rights else "Просмотр")
+                            + suffix
+                            if token
+                            else "Только просмотр",
                             f"save.{token}" if token else "approve",
                         )
                     ]
@@ -246,6 +294,11 @@ def make_router(call: Exchange = exchange, *, mainnet: bool = False) -> Router:
                 user,
                 f"{network} · Выберите кошельки\n{info['label']} · {info['fingerprint'][:12]}\nСверьте код {info['code']} на своём устройстве. Если запрос чужой, отмените."
                 + (
+                    "\nНажмите на право под адресом, чтобы изменить его. Операции Free требуют Passkey."
+                    if custom
+                    else ""
+                )
+                + (
                     "\nУстройство сможет видеть все подключения и отзывать их доступ с подтверждением Passkey."
                     if management
                     else ""
@@ -267,6 +320,7 @@ def make_router(call: Exchange = exchange, *, mainnet: bool = False) -> Router:
                 app_context=app_context,
             )
 
+    @router.message(Command("start"), F.text.regexp(r"^/start pwa_[A-Za-z0-9_-]{32}$"))
     @router.message(Command("linkwallet"))
     async def begin(
         message: types.Message,
@@ -278,7 +332,8 @@ def make_router(call: Exchange = exchange, *, mainnet: bool = False) -> Router:
         user = message.chat.id
         await clear_state(state)
         await clear_last_message_id(user, app_context=app_context)
-        if not command.args or len(command.args) != 32:
+        rid = (command.args or "")[4:] if command.command == "start" else command.args
+        if not rid or len(rid) != 32:
             await send_message(
                 session,
                 user,
@@ -286,7 +341,7 @@ def make_router(call: Exchange = exchange, *, mainnet: bool = False) -> Router:
                 app_context=app_context,
             )
             return
-        await render(session, user, state, app_context, command.args, "open")
+        await render(session, user, state, app_context, rid, "open")
 
     @router.callback_query(F.data.startswith("wl:"))
     async def callback(
@@ -427,7 +482,7 @@ def make_router(call: Exchange = exchange, *, mainnet: bool = False) -> Router:
         await state.update_data(device_menu=None, device_choices=[])
         await devices(session, user, state, app_context, choices[int(parts[2])])
 
-    if mainnet:
+    if mainnet and not custom:
         return router
 
     @router.message(Command("pwapay", "pwastatus", "pwacancel"))
@@ -442,7 +497,7 @@ def make_router(call: Exchange = exchange, *, mainnet: bool = False) -> Router:
         await clear_state(state)
         await clear_last_message_id(user, app_context=app_context)
         args = (command.args or "").split()
-        text = "Testnet · /pwapay адрес_наблюдения адрес_получателя сумма_XLM"
+        text = f"{network} · /pwapay адрес_наблюдения адрес_получателя сумма_XLM"
         try:
             if command.command == "pwapay":
                 if len(args) == 3:
