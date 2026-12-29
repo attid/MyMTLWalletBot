@@ -8,6 +8,7 @@
 !inbox.py
 !dispatch.py
 !backups.py
+!diagnostics.py
 !web_origin.py
 
 !free_wallet_rules.py
