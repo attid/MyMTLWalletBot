@@ -20,12 +20,72 @@ env:
   OPENAI_KEY: "test"
   EURMTL_KEY: "test"
   SENTRY_DSN: "https://examplePublicKey@o0.ingest.sentry.io/0"
-  HORIZON_URLS: "https://horizon-testnet.stellar.org"
+  HORIZON_URLS: "https://horizon.testnet.stellar.org"
   GRIST_TOKEN: "test"
   TONCONSOLE_TOKEN: "test"
   TON_TOKEN: "test"
   WALLET_COST: "1"
 jobs:
+  # Decides which parts of the monorepo this event touched. The check jobs and
+  # publish-images ask this job before doing work, so a change limited to one
+  # component no longer re-tests and re-publishes the others.
+  changes:
+    runs-on: ubuntu-latest
+    outputs:
+      # Python code tested by `just check-fast` / `just test-e2e-smoke`:
+      # the bot package, the structural linters and the plans they validate.
+      python: ${{ steps.filter.outputs.python }}
+      # wallet-api sources, its Dockerfile and the two bot files that CI
+      # copies into its build context ("Include shared free wallet policy").
+      wallet_api: ${{ steps.filter.outputs.wallet_api }}
+      bot: ${{ steps.filter.outputs.bot }}
+      webapp: ${{ steps.filter.outputs.webapp }}
+    steps:
+      - name: Checkout
+        uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5
+        with:
+          fetch-depth: 0
+
+      - name: Detect changed paths
+        id: filter
+        env:
+          # On a pull request compare against its base; on a push, against the
+          # previous tip of the branch.
+          BASE_SHA: ${{ github.event.pull_request.base.sha || github.event.before }}
+          HEAD_SHA: ${{ github.sha }}
+        run: |
+          set -euo pipefail
+
+          # Unknown base (first push, force-push, rewritten history): assume
+          # everything changed so nothing is silently skipped.
+          if [ -n "${BASE_SHA}" ] && git cat-file -e "${BASE_SHA}^{commit}" 2>/dev/null; then
+            git diff --name-only "${BASE_SHA}" "${HEAD_SHA}" > "${RUNNER_TEMP}/changed"
+          else
+            git ls-files > "${RUNNER_TEMP}/changed"
+          fi
+
+          matches() {
+            if grep -Eq "$1" "${RUNNER_TEMP}/changed"; then
+              echo true
+            else
+              echo false
+            fi
+          }
+
+          # Any change to this workflow, the justfile or the root uv workspace
+          # can affect every job and every image.
+          ALL='\.github/workflows/ci\.yml|justfile|pyproject\.toml|uv\.lock'
+          # The bot and webapp images share one builder stage that copies
+          # bot/, shared/ and webapp/ (see COPY in Dockerfile / Dockerfile.webapp).
+          PYTHON_BUILD='bot/|shared/|webapp/'
+
+          {
+            echo "python=$(matches "^(${ALL}|${PYTHON_BUILD}|\.linters/|docs/exec-plans/)")"
+            echo "wallet_api=$(matches "^(${ALL}|wallet_api/|Dockerfile\.wallet-api|bot/core/domain/free_wallet_rules\.py|bot/other/stellar_xdr\.py)")"
+            echo "bot=$(matches "^(${ALL}|${PYTHON_BUILD}|\.dockerignore$|Dockerfile$)")"
+            echo "webapp=$(matches "^(${ALL}|${PYTHON_BUILD}|Dockerfile\.webapp$)")"
+          } > "$GITHUB_OUTPUT"
+
   secrets-scan:
     runs-on: ubuntu-latest
 
@@ -39,6 +99,9 @@ jobs:
           args: detect --source=. --no-git --redact --config=.gitleaks.toml
 
   check:
+    if: needs.changes.outputs.python == 'true'
+    needs:
+      - changes
     runs-on: ubuntu-latest
 
     steps:
@@ -51,7 +114,7 @@ jobs:
           python-version: "3.12"
 
       - name: Setup uv
-        uses: astral-sh/setup-uv@37802adc94f370d6bfd71619e3f0bf239e1f3b78 # v7
+        uses: astral-sh/setup-uv@37802adc94f370d6bfd71619e3f0bf239e1f7fcc4a7b6c09 # v7
 
       - name: Setup just
         uses: taiki-e/install-action@d48787785cf9b909edfea8985f37cd2b12f09e4e # just
@@ -63,8 +126,11 @@ jobs:
         run: just check-fast
 
   e2e-smoke:
+    if: needs.changes.outputs.python == 'true'
+    needs:
+      - changes
+      - check
     runs-on: ubuntu-latest
-    needs: check
 
     steps:
       - name: Checkout
@@ -76,7 +142,7 @@ jobs:
           python-version: "3.12"
 
       - name: Setup uv
-        uses: astral-sh/setup-uv@37802adc94f370d6bfd71619e3f0bf239e1f3b78 # v7
+        uses: astral-sh/setup-uv@37802adc94f370d6bfd71619e3f0bf239e1f7fcc4a7b6c09 # v7
 
       - name: Setup just
         uses: taiki-e/install-action@d48787785cf9b909edfea8985f37cd2b12f09e4e # just
@@ -88,10 +154,13 @@ jobs:
         run: just test-e2e-smoke
 
   wallet-api-check:
+    if: needs.changes.outputs.wallet_api == 'true'
+    needs:
+      - changes
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5
-      - uses: astral-sh/setup-uv@37802adc94f370d6bfd71619e3f0bf239e1f3b78 # v7
+      - uses: astral-sh/setup-uv@37802adc94f370d6bfd71619e3f0bf239e1f7fcc4a7b6c09 # v7
       - working-directory: wallet_api
         run: |
           uv lock --check
@@ -102,9 +171,15 @@ jobs:
       - run: docker compose --profile wallet-api config --quiet
 
   publish-images:
-    if: github.event_name == 'push' && github.ref == 'refs/heads/main'
+    # Runs when no required check failed or was cancelled. Skipped checks are
+    # fine: they only mean the component did not change.
+    if: >-
+      github.event_name == 'push' && github.ref == 'refs/heads/main' &&
+      !contains(needs.*.result, 'failure') &&
+      !contains(needs.*.result, 'cancelled')
     needs:
       - secrets-scan
+      - changes
       - check
       - e2e-smoke
       - wallet-api-check
@@ -123,28 +198,35 @@ jobs:
             file: Dockerfile
             image: ghcr.io/attid/mmwb:latest
             cache_scope: mmwb-bot
+            changed: ${{ needs.changes.outputs.bot }}
           - name: wallet-api
             context: ./wallet_api
             file: Dockerfile.wallet-api
             image: ghcr.io/attid/mmwb-wallet-api:latest
             cache_scope: mmwb-wallet-api
+            changed: ${{ needs.changes.outputs.wallet_api }}
           - name: webapp
             file: Dockerfile.webapp
             image: ghcr.io/attid/mmwb-webapp:latest
             cache_scope: mmwb-webapp
+            changed: ${{ needs.changes.outputs.webapp }}
 
     name: Publish ${{ matrix.name }} image
     steps:
       - name: Checkout
+        if: matrix.changed == 'true'
         uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5
 
       - name: Set image revision
+        if: matrix.changed == 'true'
         run: echo "GIT_COMMIT=${GITHUB_SHA::7}" >> "$GITHUB_ENV"
 
       - name: Set up Docker Buildx
-        uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069 # v4
+        if: matrix.changed == 'true'
+        uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc94713f497069 # v4
 
       - name: Log in to GitHub Container Registry
+        if: matrix.changed == 'true'
         uses: docker/login-action@8aa5831fb8d48d8f76594c7ddde61ae58019f550 # v4
         with:
           registry: ghcr.io
@@ -152,10 +234,11 @@ jobs:
           password: ${{ secrets.GITHUB_TOKEN }}
 
       - name: Include shared free wallet policy
-        if: matrix.name == 'wallet-api'
+        if: matrix.name == 'wallet-api' && matrix.changed == 'true'
         run: cp bot/core/domain/free_wallet_rules.py bot/other/stellar_xdr.py wallet_api/
 
       - name: Build and push ${{ matrix.name }} image
+        if: matrix.changed == 'true'
         uses: docker/build-push-action@c3c9e263c25d99ce0380d002d59b67737d91b0dc # v7
         with:
           context: ${{ matrix.context || '.' }}
@@ -170,18 +253,42 @@ jobs:
           cache-to: type=gha,mode=max,scope=${{ matrix.cache_scope }}
 
   notify-telegram:
-    # One message per push: publish-images is a matrix (bot, webapp, wallet-api), so the
-    # notification lives here and runs only after every image is published.
-    if: github.event_name == 'push' && github.ref == 'refs/heads/main'
+    # One message per push: publish-images is a matrix (bot, webapp, wallet-api),
+    # so the notification lives here and runs only after every image job ended.
+    if: >-
+      github.event_name == 'push' && github.ref == 'refs/heads/main' &&
+      !contains(needs.*.result, 'failure') &&
+      !contains(needs.*.result, 'cancelled')
     needs:
+      - changes
       - publish-images
     runs-on: ubuntu-latest
     steps:
       - name: Notify Telegram
         # Notification only: a Telegram/TLS hiccup must not fail the run.
         continue-on-error: true
+        env:
+          BOT_CHANGED: ${{ needs.changes.outputs.bot }}
+          WEBAPP_CHANGED: ${{ needs.changes.outputs.webapp }}
+          WALLET_API_CHANGED: ${{ needs.changes.outputs.wallet_api }}
         run: |
           SHORT_SHA=${GITHUB_SHA::7}
+          published=""
+          skipped=""
+          list() {
+            if [ "$2" = "true" ]; then
+              published="${published} $1"
+            else
+              skipped="${skipped} $1"
+            fi
+          }
+          list bot "${BOT_CHANGED}"
+          list webapp "${WEBAPP_CHANGED}"
+          list wallet-api "${WALLET_API_CHANGED}"
+          TEXT="Docker images pushed:${published:- none} (${SHORT_SHA})"
+          if [ -n "${skipped}" ]; then
+            TEXT="${TEXT}\nSkipped (no changes):${skipped}"
+          fi
           curl -s -X POST "https://api.telegram.org/bot${{ secrets.TELEGRAM_TOKEN }}/sendMessage" \
             -H "Content-Type: application/json" \
-            -d "{\"chat_id\": \"-1003339919065\", \"text\": \"Docker images pushed: ${SHORT_SHA} /info_mmwb_bot\"}"
+            -d "{\"chat_id\": \"-1003339919065\", \"text\": \"${TEXT}\"}"
