@@ -54,6 +54,9 @@ for (const failure of ["storage", "response", "interrupted", "write"]) {
     await page.addInitScript((fail) => {
       Object.defineProperty(navigator, "credentials", {
         value: {
+          get: async () => {
+            throw Error("Unexpected login");
+          },
           create: async (options: CredentialCreationOptions) => {
             if (options.publicKey?.rp.id !== location.hostname)
               throw Error("RP");
@@ -156,4 +159,35 @@ test("denied persistence warns without blocking wallet creation", async ({
   expect(await page.evaluate(() => sessionStorage.getItem("requested"))).toBe(
     "yes",
   );
+});
+
+test("Telegram watch import without WebAuthn", async ({ page }) => {
+  await serve(page);
+  await page.addInitScript(() => {
+    Object.defineProperty(window, "PublicKeyCredential", { value: undefined });
+    Object.defineProperty(navigator, "credentials", { value: undefined });
+  });
+  const a = "GAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAWHF";
+  await page.route("**/api/v1/link/start", (r) =>
+    r.fulfill({
+      json: {
+        rid: "b".repeat(32),
+        code: "123456",
+        fingerprint: "ab".repeat(32),
+      },
+    }),
+  );
+  await page.route("**/api/v1/link/status", (r) => {
+    expect(r.request().postDataJSON().watch).toBe(true);
+    return r.fulfill({ json: { addresses: [a, a] } });
+  });
+  await page.goto(origin);
+  for (const name of [
+    "Подключить Telegram",
+    "Получить код",
+    "Импортировать для наблюдения",
+  ])
+    await page.getByRole("button", { name, exact: true }).click();
+  await expect(page.locator("code")).toHaveText(a);
+  await expect(page.getByRole("button", { name: "Перевод" })).toHaveCount(0);
 });

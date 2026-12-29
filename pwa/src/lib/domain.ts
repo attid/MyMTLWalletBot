@@ -28,11 +28,7 @@ export function payment(
   asset = Asset.native(),
   memo = "",
 ) {
-  check(
-    /^(0|[1-9]\d{0,11})(\.\d{1,7})?$/.test(amount) &&
-      /[1-9]/.test(amount) &&
-      source !== to,
-  );
+  check(/^(0|[1-9]\d{0,11})(\.\d{1,7})?$/.test(amount) && /[1-9]/.test(amount));
   check(
     !/[\p{C}\p{Zl}\p{Zp}]/u.test(memo) &&
       new TextEncoder().encode(memo).length <= 28,
@@ -106,7 +102,7 @@ export function requireFunds(ok: unknown, message: string): asserts ok {
 export function units(value: string) {
   requireFunds(
     typeof value === "string" && /^(0|[1-9]\d{0,11})(\.\d{1,7})?$/.test(value),
-    "Введите сумму с точностью до 7 знаков после точки.",
+    "Введите сумму с точностью до 7 знаков после точки или запятой.",
   );
   const [whole, part = ""] = value.split(".");
   return BigInt(whole + part.padEnd(7, "0"));
@@ -161,6 +157,17 @@ export function validateMemo(memo: string) {
     "Memo допускает до 28 байт текста без управляющих символов.",
   );
 }
+export function available(from: Snapshot, reserve: bigint, line: Line) {
+  const min =
+    BigInt(2 + from.subentry_count + from.num_sponsoring - from.num_sponsored) *
+    reserve;
+  check(reserve > 0n && min >= 0n);
+  return (
+    units(line.balance) -
+    units(line.selling_liabilities) -
+    (line.asset_type === "native" ? min + 100n : 0n)
+  );
+}
 export function prepare(
   a: string,
   to: string,
@@ -171,11 +178,9 @@ export function prepare(
   dest: Snapshot,
   reserve: bigint,
 ) {
+  amount = amount.trim().replace(",", ".");
   const n = units(amount);
-  requireFunds(
-    n > 0n && a !== to,
-    "Укажите положительную сумму и другой адрес.",
-  );
+  requireFunds(n > 0n, "Укажите положительную сумму.");
   validateMemo(memo);
   const native = from.balances.find((l) => l.asset_type === "native")!;
   const line = from.balances.find((l) => describe(l).id === id);
@@ -183,23 +188,18 @@ export function prepare(
     line && describe(line).transfer,
     "Обновите баланс и выберите доступный актив.",
   );
-  const min =
-    BigInt(2 + from.subentry_count + from.num_sponsoring - from.num_sponsored) *
-    reserve;
-  check(reserve > 0n && min >= 0n);
   requireFunds(
-    units(native.balance) - units(native.selling_liabilities) >=
-      min + 100n + (line === native ? n : 0n),
+    available(from, reserve, native) >= (line === native ? n : 0n),
     "Недостаточно XLM с учётом резерва и комиссии.",
   );
   let asset = Asset.native();
   if (line !== native) {
     asset = new Asset(line.asset_code!, line.asset_issuer!);
     requireFunds(
-      units(line.balance) - units(line.selling_liabilities) >= n,
+      available(from, reserve, line) >= n,
       "Недостаточно доступных токенов.",
     );
-    if (to !== asset.issuer) {
+    if (to !== a && to !== asset.issuer) {
       const target = dest.balances.find((l) => describe(l).id === id);
       requireFunds(
         target?.is_authorized,

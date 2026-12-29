@@ -1,3 +1,4 @@
+import { publicEncrypt, createPublicKey, createHash } from "node:crypto";
 import { chromium, expect } from "@playwright/test";
 import { readFile } from "node:fs/promises";
 import {
@@ -81,6 +82,55 @@ try {
   await click("Добавить подпись");
   await expect(page.getByLabel("Подписанный XDR")).toHaveCount(0);
   expect(requests).toEqual([]);
+  const account = Keypair.random();
+  const id = account.publicKey();
+  const rid = "b".repeat(32);
+  const label = "mtl.mainnet.v1.copy_" + rid + "." + id + ".local";
+  let recipient = "";
+  await page.addInitScript(() => {
+    Object.defineProperty(window, "PublicKeyCredential", { value: undefined });
+    Object.defineProperty(navigator, "credentials", { value: undefined });
+  });
+  await page.route("**/api/v1/link/start", (r) => {
+    const target = r.request().postDataJSON().copy_target;
+    expect(target.address).toBe(id);
+    recipient = target.recipient;
+    return r.fulfill({ json: { rid } });
+  });
+  await page.route("**/api/v1/link/status", (r) => {
+    const ciphertext = publicEncrypt(
+      {
+        key: createPublicKey({
+          key: Buffer.from(recipient, "base64url"),
+          format: "der",
+          type: "spki",
+        }),
+        oaepHash: "sha256",
+        oaepLabel: Buffer.from(label),
+      },
+      Buffer.from(account.secret()),
+    );
+    return r.fulfill({
+      json: { ciphertext: ciphertext.toString("base64url") },
+    });
+  });
+  await page.goto(origin + "/?copy#watch=" + id);
+  await click("Наблюдать");
+  await click("Перенести ключ из Telegram без Passkey");
+  await expect(page.getByText("/pwakey copy_" + rid)).toBeVisible();
+  const code = createHash("sha256")
+    .update(label + "." + recipient + ".copy_" + rid)
+    .digest("hex")
+    .slice(0, 12);
+  await expect(page.getByText("Код подтверждения · " + code)).toBeVisible();
+  await page.getByLabel("Новый локальный пароль").fill("disposable secret");
+  await click("Получить ключ");
+  await pwd.fill("disposable secret");
+  await click("Открыть");
+  await expect(page.getByRole("button", { name: "Перевод" })).toBeVisible();
+  expect(await page.evaluate(() => JSON.stringify(localStorage))).not.toContain(
+    account.secret(),
+  );
 } finally {
   await browser.close();
 }

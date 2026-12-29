@@ -10,6 +10,7 @@
     linkNetwork,
     telegramLink,
     available,
+    hasPasskeyApi,
     recoverLink,
     existing,
     startLink,
@@ -19,12 +20,14 @@
   } from "./link";
   let {
     show,
+    importWatch,
     cloud = $bindable(false),
     linking = $bindable(false),
     registered = $bindable(false),
     change,
   }: {
     show: boolean;
+    importWatch: (addresses: string[]) => Promise<void>;
     cloud?: boolean;
     linking?: boolean;
     registered: boolean;
@@ -169,6 +172,8 @@
     void available()
       .then(async (ok) => {
         if (ok) {
+          enabled = true;
+          if (!hasPasskeyApi()) return;
           cloud = isTestnet;
           try {
             await recoverLink();
@@ -177,7 +182,7 @@
               "Регистрация устройства не подтверждена. Проверьте доступ к хранилищу и обновите страницу.";
           }
           count = (await existing())?.count ?? 0;
-          enabled = true;
+
           if (count) {
             waiting = true;
             try {
@@ -197,6 +202,26 @@
       document.removeEventListener("visibilitychange", visible);
     };
   });
+  async function watch() {
+    const current = pending;
+    if (!current || busy) return;
+    busy = true;
+    message = "";
+    try {
+      const addresses = await current.watch();
+      if (current !== pending) return;
+      pending = undefined;
+      await importWatch(addresses);
+      opened = false;
+    } catch (err) {
+      message =
+        err instanceof PaymentError
+          ? err.message
+          : "Не удалось импортировать адреса. Проверьте хранилище браузера и получите новый код.";
+    } finally {
+      busy = false;
+    }
+  }
   async function act() {
     busy = true;
     message = "";
@@ -215,6 +240,17 @@
       }
     } catch (e) {
       const code = e instanceof Error ? e.message : "";
+      if (
+        pending &&
+        e instanceof DOMException &&
+        ["NotAllowedError", "NotSupportedError", "SecurityError"].includes(
+          e.name,
+        )
+      ) {
+        message =
+          "Не удалось создать Passkey. Повторите попытку или закройте подключение и добавьте публичный ключ для просмотра.";
+        return;
+      }
       if (e instanceof PaymentError) {
         message = e.message;
         pending = undefined;
@@ -238,8 +274,9 @@
 
 {#if show && checked && !enabled && !isTestnet}
   <p>
-    Импорт списка из Telegram сейчас недоступен. Можно добавить публичный адрес
-    вручную.
+    Импорт списка из Telegram сейчас недоступен. Для просмотра без Passkey
+    выберите «Ввести публичный ключ» при добавлении кошелька или откройте в боте
+    «Настройки → Открыть в MTL Wallet».
   </p>
 {/if}
 {#if show && storageWarning}<p role="alert">{storageWarning}</p>{/if}
@@ -308,7 +345,8 @@
           </p>{/if}
         {#if approved}
           <p role="status">
-            Выбор подтверждён. Создайте ключ доступа на этом устройстве.
+            Выбор подтверждён. Можно сохранить адреса для наблюдения без
+            Passkey.
           </p>
         {:else}
           <p>
@@ -356,13 +394,19 @@
           Название устройства<input maxlength="40" bind:value={label} />
         </label>
         <p>
-          Вы импортируете список кошельков. Приватные ключи не передаются,
+          Для наблюдения достаточно подтверждения в Telegram. Для подключения
+          серверных функций нужен Passkey. Приватные ключи не передаются,
           поэтому пароль кошелька не понадобится. Для подписи личным ключом
           добавьте его отдельно.
         </p>
       {/if}
       {#if message}<p role="alert">{message}</p>{/if}
-      {#if !pending || approved || isTestnet}<button
+      {#if pending && (approved || isTestnet)}
+        <button disabled={busy} onclick={watch}>
+          Импортировать для наблюдения
+        </button>
+      {/if}
+      {#if !pending || (hasPasskeyApi() && (approved || isTestnet))}<button
           disabled={busy || !label.trim()}
           onclick={act}
         >

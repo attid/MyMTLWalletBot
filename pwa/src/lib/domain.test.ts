@@ -88,6 +88,20 @@ test("credit asset, exact reserve and trustline limits", () => {
       5000000n,
     );
   const raw = pay();
+  for (const amount of ["0,00002", "0.00002"]) {
+    const self = prepare(
+      a,
+      a,
+      amount,
+      describe(line).id,
+      "",
+      from,
+      from,
+      5000000n,
+    );
+    expect(review(self, a)).toMatchObject({ amount: "0.0000200", to: a });
+    expect(sign(self, k)).not.toBe(self);
+  }
   expect(review(raw, a)).toMatchObject({ issuer, code: "USD", memo: "за чай" });
   expect(sign(raw, k)).not.toBe(raw);
   expect(() => pay({ ...line, asset_issuer: key().publicKey() })).toThrow(

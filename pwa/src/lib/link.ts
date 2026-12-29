@@ -1,6 +1,6 @@
 import { isTestnet, networkPassphrase } from "./stellar-network";
 import { Keypair, Transaction } from "@stellar/stellar-sdk/base";
-import { check, review, PaymentError } from "./domain";
+import { address, check, review, PaymentError } from "./domain";
 import { get, update } from "idb-keyval";
 export const linkNetwork = isTestnet ? "testnet" : "mainnet";
 const domain = "mtl-" + linkNetwork;
@@ -21,12 +21,19 @@ export function telegramLink(payload: string) {
     ? "https://t.me/" + bot + "?start=" + payload
     : "";
 }
+export function hasPasskeyApi() {
+  return (
+    typeof PublicKeyCredential !== "undefined" &&
+    typeof navigator.credentials?.create === "function" &&
+    typeof navigator.credentials?.get === "function"
+  );
+}
 export async function available() {
   if (!isTestnet && location.origin !== "https://app.eurmtl.me") return false;
   if (
     location.protocol !== "https:" ||
     (isTestnet && import.meta.env?.VITE_ANDROID === "1") ||
-    typeof PublicKeyCredential === "undefined"
+    !globalThis.crypto?.subtle
   )
     return false;
   const r = await fetch("/api/v1/capabilities", {
@@ -110,8 +117,11 @@ export async function recoverLink() {
     );
   }
 }
-export async function startLink(label: string) {
-  await recoverLink();
+export async function startLink(
+  label: string,
+  copy_target?: { address: string; recipient: string },
+) {
+  if (!copy_target && hasPasskeyApi()) await recoverLink();
   const pair = await crypto.subtle.generateKey(
     { name: "ECDSA", namedCurve: "P-256" },
     false,
@@ -121,6 +131,7 @@ export async function startLink(label: string) {
   const { rid, code, fingerprint, expires } = (await request("start", {
     key,
     label,
+    copy_target,
   })) as { rid: string; code: string; fingerprint: string; expires?: number };
   const prove = async (message: string) =>
     encode(
@@ -141,6 +152,25 @@ export async function startLink(label: string) {
     fingerprint,
     status,
     expires: expires ? expires * 1000 : Date.now() + 120000,
+    async watch() {
+      const result = await request("status", {
+        rid,
+        watch: true,
+        proof: await prove(domain + ".watch." + rid),
+      });
+      if (result.state === "pending")
+        throw new PaymentError("Сначала подтвердите выбор в Telegram.");
+      const rows: unknown = result.addresses;
+      check(Array.isArray(rows) && rows.length > 0 && rows.length <= 100);
+      return [
+        ...new Set(
+          rows.map((a: unknown) => {
+            check(typeof a === "string");
+            return address(a);
+          }),
+        ),
+      ];
+    },
     async finish() {
       const { state, challenge, device, count } = await status();
       if (state !== "approved") throw Error(state);

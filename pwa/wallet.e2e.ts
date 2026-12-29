@@ -1,3 +1,4 @@
+import { Transaction, Networks } from "@stellar/stellar-sdk/base";
 import { seal } from "./src/lib/vault";
 import { test, expect } from "@playwright/test";
 import { key, payment, signedHash } from "./src/lib/domain";
@@ -24,11 +25,15 @@ test("offline payment and recovery", async ({ page, context, browser }) => {
             },
     }),
   );
+  await page.addInitScript(() => {
+    Object.defineProperty(window, "PublicKeyCredential", { value: undefined });
+    Object.defineProperty(navigator, "credentials", { value: undefined });
+  });
   await page.goto("/");
   const password = page.getByLabel(/Локальный пароль/);
   await page.getByRole("button", { name: "Импорт", exact: true }).click();
   await password.fill(pass);
-  await page.getByLabel("Тестовый секрет").fill(k.secret());
+  await page.getByLabel("Тестовый секрет").fill(" " + k.secret() + " ");
   await page.getByText("Импорт ключа").click();
   await page.getByText("Обновить баланс").click({ timeout: 5000 });
   await expect(page.getByText(/10.0000000 XLM/)).toBeVisible();
@@ -54,12 +59,16 @@ test("offline payment and recovery", async ({ page, context, browser }) => {
   await expect(page.getByText(/10.0000000 XLM/)).toBeVisible();
   await password.fill(pass);
   await page.getByText("Открыть", { exact: true }).click();
-  await page.getByText("Перевод", { exact: true }).click();
+  await page.getByText("Подписать", { exact: true }).click();
   await page.getByLabel("XDR", { exact: true }).fill(imported);
   await page.getByText("Проверить XDR").click();
   await expect(page.getByText(/Для внешнего XDR/)).toBeVisible();
-  await page.getByText("Подтвердить и подписать").click();
+  await page.getByText("Добавить подпись").click();
   await expect(page.getByLabel("Подписанный XDR")).not.toHaveValue("");
+  await context.setOffline(false);
+  await page.getByText("Отправить в Testnet").click();
+  await expect(page.getByText(/Подтверждено/)).toBeVisible();
+  await context.setOffline(true);
   await page.getByText("Настройки", { exact: true }).click();
   await page.getByText("Резервная копия", { exact: true }).click();
   await page.getByLabel(/Отдельный пароль/).fill(pass + "2");
@@ -84,10 +93,6 @@ test("offline payment and recovery", async ({ page, context, browser }) => {
     page.getByText("✓ Копия проверена", { exact: true }),
   ).toBeVisible();
   await context.setOffline(false);
-  await page.getByText("Кошельки", { exact: true }).click();
-  await page.getByText("Перевод", { exact: true }).click();
-  await page.getByText("Отправить в Testnet").click();
-  await expect(page.getByText(/Подтверждено/)).toBeVisible();
   const fresh = await browser.newPage();
   await fresh.goto(page.url());
   await fresh.evaluate(async () => {
@@ -205,7 +210,7 @@ test("asset selection, history and decoded review", async ({ page }) => {
                 asset_code: "USD",
                 asset_issuer: issuer,
                 balance: "2",
-                selling_liabilities: "0",
+                selling_liabilities: "0.5",
                 buying_liabilities: "0",
                 limit: "10",
                 is_authorized: true,
@@ -236,6 +241,7 @@ test("asset selection, history and decoded review", async ({ page }) => {
   await click("Кошельки");
   await password.fill("testing only 123");
   await click("Открыть");
+  await expect(page.getByRole("button", { name: "MTLAP" })).toHaveCount(0);
   await click("Управление активами");
   await expect(
     page.getByText(/Для закрытия нужен нулевой баланс/),
@@ -252,11 +258,16 @@ test("asset selection, history and decoded review", async ({ page }) => {
   await click("К активам");
   await click("Кошельки");
   await click("Перевод");
+  await expect(page.getByText("Доступно · 8.49999 XLM")).toBeVisible();
   await page
     .getByRole("combobox", { name: "Актив", exact: true })
     .selectOption({ index: 1 });
   await page.getByLabel("Получатель").fill(to);
-  await page.getByLabel("Сумма").fill("1.5");
+  await expect(page.getByLabel("XDR", { exact: true })).toHaveCount(0);
+  await expect(page.getByText(/В ордерах · 0.5 USD/)).toBeVisible();
+  await click("Максимум");
+  await expect(page.getByLabel("Сумма")).toHaveValue("1.5");
+  await page.getByLabel("Сумма").fill("1,5");
   await page.getByLabel(/Memo/).fill("тест");
   await click("Подготовить");
   await expect(page.getByText(/Для внешнего XDR/)).toHaveCount(0);
@@ -409,12 +420,12 @@ test("upgrade a watched address from a matching backup only", async ({
   await page.getByLabel("Локальный пароль").fill(pass);
   await click("Открыть");
   await expect(page.getByRole("button", { name: "Перевод" })).toBeVisible();
-  await click("Перевод");
+  await click("Подписать");
   await page
     .getByLabel("XDR", { exact: true })
     .fill(payment(a, "10", key().publicKey(), "1"));
   await click("Проверить XDR");
-  await click("Подтвердить и подписать");
+  await click("Добавить подпись");
   await expect(page.getByLabel("Подписанный XDR")).not.toHaveValue("");
   expect(await page.evaluate(() => JSON.stringify(localStorage))).not.toContain(
     k.secret(),
@@ -602,11 +613,26 @@ for (const scenario of ["mismatch", "lost", "late", "draft", "rejected"]) {
           if (reads === 1) return route.fulfill({ status: 404, json: {} });
           return route.fulfill({ json: { hash, successful: true } });
         }
+        if (req.url().includes("/ledgers"))
+          return route.fulfill({
+            json: {
+              _embedded: { records: [{ base_reserve_in_stroops: 5000000 }] },
+            },
+          });
         return route.fulfill({
           json: {
-            account_id: a,
+            account_id: new URL(req.url()).pathname.split("/").pop(),
+            subentry_count: 0,
+            num_sponsoring: 0,
+            num_sponsored: 0,
             sequence: "1",
-            balances: [{ asset_type: "native", balance: "10.0000000" }],
+            balances: [
+              {
+                asset_type: "native",
+                balance: "10.0000000",
+                selling_liabilities: "0",
+              },
+            ],
           },
         });
       },
@@ -622,11 +648,15 @@ for (const scenario of ["mismatch", "lost", "late", "draft", "rejected"]) {
     await page.getByLabel("Локальный пароль").fill(pass);
     await button("Открыть").click();
     await button("Перевод").click();
-    const raw = payment(a, "1", other, "1");
-    await page.getByLabel("XDR", { exact: true }).fill(raw);
-    await button("Проверить XDR").click();
+    await page.getByLabel("Получатель").fill(scenario === "lost" ? a : other);
+    await page.getByLabel("Сумма").fill("0,00002");
+    await button("Подготовить").click();
+    await expect(page.getByText("0.0000200 XLM")).toBeVisible();
     await button("Подтвердить и подписать").click();
     const signed = await page.getByLabel("Подписанный XDR").inputValue();
+    const tx = new Transaction(signed, Networks.TESTNET);
+    tx.signatures.splice(0);
+    const raw = tx.toXDR();
     await button("Отправить в Testnet").evaluate((el) => {
       (el as HTMLButtonElement).click();
       (el as HTMLButtonElement).click();
@@ -685,3 +715,79 @@ for (const scenario of ["mismatch", "lost", "late", "draft", "rejected"]) {
     await expect(button("Проверить статус")).toHaveCount(0);
   });
 }
+test("MTLAP follows the issuer and positive balance", async ({ page }) => {
+  const a = key().publicKey();
+  let amount = "1.0000000",
+    issuer = key().publicKey();
+  await page.route("https://horizon-testnet.stellar.org/**", (r) =>
+    r.fulfill({
+      json: {
+        account_id: a,
+        sequence: "1",
+        balances: [
+          { asset_type: "native", balance: "3.0000000" },
+          {
+            asset_type: "credit_alphanum12",
+            asset_code: "MTLAP",
+            asset_issuer: issuer,
+            balance: amount,
+            is_authorized: true,
+          },
+        ],
+      },
+    }),
+  );
+  await page.goto("/");
+  const click = (name: string) =>
+    page.getByRole("button", { name, exact: true }).click();
+  await click("Наблюдение");
+  await page.getByLabel("Наблюдение").fill(a);
+  await click("Наблюдать");
+  const action = page.getByRole("button", { name: "MTLAP", exact: true });
+  await click("Обновить баланс");
+  await expect(
+    page.locator(".coin b").filter({ hasText: /MTLAP/ }),
+  ).toBeVisible();
+  await expect(action).toHaveCount(0);
+  issuer = "GCNVDZIHGX473FEI7IXCUAEXUJ4BGCKEMHF36VYP5EMS7PX2QBLAMTLA";
+  await click("Обновить баланс");
+  await expect(action).toBeVisible();
+  amount = "0.0000000";
+  await click("Обновить баланс");
+  await expect(action).toHaveCount(0);
+});
+
+test("cancelled optional Passkey keeps local password access", async ({
+  page,
+}) => {
+  await page.addInitScript(() => {
+    Object.defineProperty(PublicKeyCredential, "getClientCapabilities", {
+      value: async () => ({
+        "extension:prf": true,
+        userVerifyingPlatformAuthenticator: true,
+      }),
+    });
+    Object.defineProperty(navigator, "credentials", {
+      value: {
+        create: async () => {
+          throw new DOMException("Cancelled", "NotAllowedError");
+        },
+      },
+    });
+  });
+  await page.goto("/");
+  const pass = page.getByLabel(/Локальный пароль/);
+  await page.getByLabel(/Добавить быстрый вход/).check();
+  await pass.fill("temporary test password");
+  await page
+    .getByRole("button", { name: "Создать кошелёк", exact: true })
+    .click();
+  await expect(page.getByRole("status")).toContainText(
+    "Быстрый вход не настроен",
+  );
+  await pass.fill("temporary test password");
+  await page.getByRole("button", { name: "Открыть", exact: true }).click();
+  await expect(
+    page.getByRole("button", { name: "Перевод", exact: true }),
+  ).toBeVisible();
+});

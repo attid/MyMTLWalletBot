@@ -5,6 +5,8 @@ import base64
 import hashlib
 import secrets
 import time
+from types import SimpleNamespace
+from aiohttp import ClientError
 
 from aiogram import F, Router
 from aiogram.filters import Command
@@ -62,6 +64,33 @@ def wrap(row, secret):
 
 
 async def lookup(session, owner, rid):
+    if rid.startswith("copy_") and len(rid) == 37:
+        from routers.wallet_link import exchange
+
+        try:
+            target = await exchange(rid[5:], owner, "copy_open", [])
+        except (ClientError, TimeoutError):
+            return None
+        row = (
+            await session.execute(
+                text("""select id,use_pin from mymtlwalletbot
+        where user_id=:owner and public_key=:address and free_wallet=0 and need_delete=0 and use_pin in (0,1,2)"""),
+                dict(owner=owner, address=target["address"]),
+            )
+        ).one_or_none()
+        if not row:
+            return None
+        return SimpleNamespace(
+            rid=rid,
+            device_id=rid,
+            wallet_id=row.id,
+            grant_version=0,
+            destination="local",
+            recipient=target["recipient"],
+            public_key=target["address"],
+            use_pin=row.use_pin,
+        )
+
     return (
         await session.execute(
             text("""
@@ -111,6 +140,12 @@ async def issue(session, owner, rid, expected, password):
     if not secret:
         return False
     params["cipher"] = wrap(row, secret)
+    if len(rid) == 37 and rid.startswith("copy_"):
+        from routers.wallet_link import exchange
+
+        await session.commit()
+        result = await exchange(rid[5:], owner, "copy_send", [params["cipher"]])
+        return result.get("state") == "sealed"
     params["expiry"] = int(time.time()) + 300 if row.destination == "local" else None
     await session.execute(
         text("delete from wallet_wrap_requests where rid=:rid"), params
@@ -128,13 +163,14 @@ async def issue(session, owner, rid, expected, password):
 def install(router: Router):
     @router.message(
         Command("start", "pwakey"),
-        F.text.regexp(r"^/(?:start|pwakey) key_[A-Za-z0-9_-]{32}$"),
+        F.text.regexp(r"^/(?:start|pwakey) (?:key|copy)_[A-Za-z0-9_-]{32}$"),
     )
     async def begin(message, state, session, app_context):
         owner = message.chat.id
         await clear_state(state)
         await clear_last_message_id(owner, app_context=app_context)
-        row = await lookup(session, owner, message.text[-32:])
+        payload = message.text.split()[-1]
+        row = await lookup(session, owner, payload.removeprefix("key_"))
         if not row:
             await send_message(
                 session,

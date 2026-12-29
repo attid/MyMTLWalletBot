@@ -13,10 +13,39 @@ import {
   signedHash,
 } from "./domain";
 import { seal, openBox, prf } from "./vault";
-import { balance, build, history, paymentOutcome } from "./network";
+import {
+  transferBalances,
+  balance,
+  build,
+  history,
+  paymentOutcome,
+} from "./network";
 import { groupSlot, groupInfo, groupSession, configure, detach } from "./group";
 import { paymentUri } from "./sep7";
 import QR from "qrcode";
+async function localBox(k: ReturnType<typeof key>, password: string) {
+  if (!globalThis.crypto?.subtle)
+    throw new PaymentError(
+      "Шифрование недоступно. Откройте кошелёк по HTTPS в браузере с Web Crypto.",
+    );
+  try {
+    return await seal(k, password, "local");
+  } catch {
+    throw new PaymentError(
+      "Не удалось зашифровать ключ. Проверьте поддержку WebAssembly и наличие свободной памяти.",
+    );
+  }
+}
+function importedKey(secret: string) {
+  const clean = secret.trim();
+  if (clean)
+    try {
+      return key(clean);
+    } catch {}
+  throw new PaymentError(
+    "Проверьте секретный ключ Stellar. Он начинается с S и содержит 56 символов.",
+  );
+}
 const deviceKey = android ? biometric : prf;
 const prefix = isTestnet ? "mtl-test-v1/" : "wallet-v1/";
 const pendingPrefix = isTestnet ? "mtl-testnet-pending/" : "pending/";
@@ -244,6 +273,7 @@ export function wallet() {
     checkPayment: (hash: string) => paymentOutcome(hash),
     forgetPayment,
     history,
+    transferBalances,
     balance,
     build,
     swap,
@@ -276,12 +306,7 @@ export function wallet() {
         throw new PaymentError("Ключ уже есть на устройстве.");
       let k: ReturnType<typeof key>;
       if (typeof input === "string") {
-        if (!input.trim()) throw new PaymentError("Введите тестовый секрет.");
-        try {
-          k = key(input.trim());
-        } catch {
-          throw new PaymentError("Проверьте тестовый секрет Stellar.");
-        }
+        k = importedKey(input);
       } else {
         if (input.size >= 1024)
           throw new PaymentError("Выберите файл копии MTL.");
@@ -299,7 +324,7 @@ export function wallet() {
         throw new PaymentError(
           "Ключ принадлежит другому адресу. Проверьте выбранный кошелёк.",
         );
-      const box = await seal(k, password, "local");
+      const box = await localBox(k, password);
       const verified = await openBox(box, password, "local");
       check(
         verified.publicKey() === a &&
@@ -312,8 +337,22 @@ export function wallet() {
       if (file) check(file.size < 1024 && password !== recovery);
       const k = file
         ? await openBox(await file.text(), recovery, "backup")
-        : key(secret);
-      const a = await add(k.publicKey(), await seal(k, password, "local"));
+        : secret
+          ? importedKey(secret)
+          : key();
+      const existing = appStorage.get(prefix + k.publicKey());
+      if (existing)
+        throw new PaymentError(
+          existing === "watch"
+            ? "Этот адрес уже добавлен для наблюдения. Откройте его и добавьте ключ на устройстве."
+            : "Ключ уже есть на устройстве.",
+        );
+      const box = await localBox(k, password);
+      const a = await add(k.publicKey(), box).catch(() => {
+        throw new PaymentError(
+          "Не удалось сохранить ключ. Проверьте доступ к хранилищу сайта и свободное место.",
+        );
+      });
       if (!file && !secret) appStorage.set("generated/" + a, "1");
       if (file) appStorage.set("verified/" + a, new Date().toISOString());
       return a;

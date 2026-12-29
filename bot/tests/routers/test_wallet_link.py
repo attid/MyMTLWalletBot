@@ -336,3 +336,59 @@ async def test_pwa_deep_links(
     await feed("/start key_" + rid)
     await feed(wallet_container.code(row))
     assert "пароль" in str(mock_telegram[-1])
+    await feed("/start copy_" + rid)
+    assert wallet_container.lookup.await_args.args[1:] == (123, "copy_" + rid)
+
+
+@pytest.mark.asyncio
+async def test_copy_only_sends_encrypted_key(mock_telegram, monkeypatch):
+    import base64
+    from types import SimpleNamespace
+    from unittest.mock import Mock
+    from cryptography.hazmat.primitives import hashes, serialization
+    from cryptography.hazmat.primitives.asymmetric import padding, rsa
+    from stellar_sdk import Keypair
+    from routers import wallet_container as wc, wallet_link
+
+    k = Keypair.random()
+    private = rsa.generate_private_key(65537, 3072)
+    recipient = (
+        base64.urlsafe_b64encode(
+            private.public_key().public_bytes(
+                serialization.Encoding.DER,
+                serialization.PublicFormat.SubjectPublicKeyInfo,
+            )
+        )
+        .decode()
+        .rstrip("=")
+    )
+    target = {"address": k.public_key, "recipient": recipient}
+    rid = "copy_" + "b" * 32
+    exchange = AsyncMock(side_effect=[target, target, target, {"state": "sealed"}])
+    monkeypatch.setattr(wallet_link, "exchange", exchange)
+    session = AsyncMock()
+    result = Mock()
+    result.one_or_none.return_value = SimpleNamespace(id=3, use_pin=2)
+    session.execute.return_value = result
+    decrypt = Mock(return_value=k.secret)
+    monkeypatch.setattr(wc, "_decrypt_wallet_secret", decrypt)
+    row = await wc.lookup(session, 123, rid)
+    assert not await wc.issue(session, 123, rid, "wrong", "pw")
+    decrypt.assert_not_called()
+    assert await wc.issue(session, 123, rid, wc.code(row), "pw")
+    session.commit.assert_awaited_once()
+    assert exchange.await_args.args[:3] == (rid[5:], 123, "copy_send")
+    ciphertext = exchange.await_args.args[3][0]
+    assert len(ciphertext) == 512 and k.secret not in ciphertext
+    digest = hashes.SHA256()
+    assert (
+        private.decrypt(
+            base64.urlsafe_b64decode(ciphertext),
+            padding.OAEP(
+                mgf=padding.MGF1(digest),
+                algorithm=digest,
+                label=wc.context(row).encode(),
+            ),
+        )
+        == k.secret.encode()
+    )

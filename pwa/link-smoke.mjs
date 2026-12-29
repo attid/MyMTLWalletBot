@@ -388,8 +388,8 @@ try {
         }
         await click("Обновить баланс");
         await page.getByText("Активы", { exact: true }).waitFor();
-        await click("Перевод");
         if (!index) {
+          await click("Подписать");
           const native = new TransactionBuilder(new Account(w.address, "1"), {
             fee: "100",
             networkPassphrase: Networks.TESTNET,
@@ -428,8 +428,9 @@ try {
               fullPage: true,
             });
           console.log("XLM rejected by server, no signature");
-          await click("Вернуться к вводу");
+          await click("Кошельки");
         }
+        await click("Перевод");
         await page
           .getByRole("combobox", { name: "Актив" })
           .selectOption("DEMO:" + addresses[0]);

@@ -25,7 +25,7 @@ private const val CAMERA_CODE = 1
 private const val FILE_CODE = 2
 private val HOME = if (BuildConfig.TESTNET) "https://appassets.androidplatform.net/" else "https://app.eurmtl.me/"
 private val HORIZON = if (BuildConfig.TESTNET) "horizon-testnet.stellar.org" else "horizon.stellar.org"
-private val telegram = Regex("https://t[.]me/[a-zA-Z0-9_]{2,29}[bB][oO][tT][?]start=(pwa|key)_[a-zA-Z0-9_-]{1,60}")
+private val telegram = Regex("https://t[.]me/[a-zA-Z0-9_]{2,29}[bB][oO][tT][?]start=(pwa|key|copy)_[a-zA-Z0-9_-]{1,60}")
 
 class MainActivity : Activity() {
     private lateinit var wallet: WebView

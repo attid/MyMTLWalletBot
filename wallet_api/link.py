@@ -55,7 +55,13 @@ class Model(BaseModel):
     model_config = ConfigDict(extra="forbid", strict=True)
 
 
+class CopyTarget(Model):
+    address: str = Field(pattern=r"^G[A-Z2-7]{55}$")
+    recipient: str = Field(pattern=r"^[A-Za-z0-9_-]{563}$")
+
+
 class Start(Model):
+    copy_target: CopyTarget | None = None
     key: str = Field(pattern=r"^[A-Za-z0-9_-]{87}$")
     label: str = Field(pattern=r"^[\p{L}\p{N} ._-]{1,40}$")
 
@@ -72,6 +78,8 @@ class Bot(Request):
     backup_ids: list[str] = Field(default_factory=list, max_length=100)
     owner: int = Field(gt=0, lt=2**63)
     action: Literal[
+        "copy_open",
+        "copy_send",
         "open",
         "approve",
         "approve_payment",
@@ -89,6 +97,7 @@ class Bot(Request):
 
 
 class Status(Request):
+    watch: bool = False
     proof: str = Field(pattern=r"^[A-Za-z0-9_-]{86}$")
 
 
@@ -168,6 +177,10 @@ def start(body: Start, request: HttpRequest):
         "state": "pending",
         "expires": int(time.time()) + TTL,
     }
+    if body.copy_target:
+        if not MAINNET or not operations_enabled():
+            raise HTTPException(403)
+        record.update(target=body.copy_target.model_dump(), state="copy")
     if not store.set("link:" + rid, json.dumps(record), ex=TTL, nx=True):
         raise HTTPException(409)
     diag.event("link.created", rid=rid)
@@ -209,6 +222,16 @@ def bot(body: Bot):
     if body.action in ("devices", "revoke_device", "revoke_grant", "revoke_all"):
         return manage(body.owner, body.action, body.rid, body.ids)
     old, r = read(body.rid)
+    if body.action in ("copy_open", "copy_send"):
+        if not MAINNET or not operations_enabled() or r["state"] != "copy":
+            raise HTTPException(403)
+        if body.action == "copy_open":
+            return r["target"]
+        if len(body.ids) != 1 or len(body.ids[0]) != 512:
+            raise HTTPException(422)
+        r.update(state="sealed", ciphertext=body.ids[0])
+        replace(body.rid, old, r)
+        return {"state": "sealed"}
     if r["state"] != "pending":
         raise HTTPException(409)
     if r.get("owner", body.owner) != body.owner:
@@ -324,7 +347,7 @@ def finish(body: Finish):
 
 
 def status(body: Status):
-    _, r = read(body.rid)
+    old, r = read(body.rid)
     diag.event(
         "link.status." + r["state"]
         if r["state"] in ("approved", "pending", "denied", "consumed")
@@ -338,12 +361,25 @@ def status(body: Status):
     try:
         public(r["key"]).verify(
             encode_dss_signature(int.from_bytes(sig[:32]), int.from_bytes(sig[32:])),
-            (f"mtl-{NETWORK}.status." + body.rid).encode(),
+            (
+                f"mtl-{NETWORK}." + ("watch." if body.watch else "status.") + body.rid
+            ).encode(),
             ec.ECDSA(hashes.SHA256()),
         )
     except InvalidSignature:
         raise HTTPException(403) from None
+    if r["state"] in ("copy", "sealed"):
+        if not MAINNET or not operations_enabled() or body.watch:
+            raise HTTPException(403)
+        if r["state"] == "copy":
+            return {"state": "pending"}
+        replace(body.rid, old, {"state": "consumed", "expires": r["expires"]})
+        return {"ciphertext": r["ciphertext"]}
     if r["state"] == "approved" and "device" in r:
+        if body.watch:
+            addresses = [item["address"] for item in r["selected"].values()]
+            replace(body.rid, old, {"state": "consumed", "expires": r["expires"]})
+            return {"addresses": addresses}
         return {
             "state": "approved",
             "challenge": r["challenge"],

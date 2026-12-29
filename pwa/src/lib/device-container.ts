@@ -1,6 +1,7 @@
 import { get, set, del } from "idb-keyval";
 import {
   api,
+  startLink,
   existing,
   decode,
   encode,
@@ -60,7 +61,7 @@ async function request(
 }
 const label = (device: string, address: string, mode: Mode) =>
   ["mtl", "mainnet", "v1", device, address, mode].join(".");
-export async function enroll(g: Grant, mode: Mode) {
+async function generate() {
   const pair = await crypto.subtle.generateKey(
     {
       name: "RSA-OAEP",
@@ -74,6 +75,50 @@ export async function enroll(g: Grant, mode: Mode) {
   const recipient = encode(
     await crypto.subtle.exportKey("spki", pair.publicKey),
   );
+  return { pair, recipient };
+}
+export async function localCopy(address: string) {
+  const { pair, recipient } = await generate();
+  const link = await startLink("Local", { address, recipient });
+  const rid = "copy_" + link.rid;
+  const context = label(rid, address, "local");
+  const hash = await crypto.subtle.digest(
+    "SHA-256",
+    bytes([context, recipient, rid].join(".")),
+  );
+  const code = Array.from(new Uint8Array(hash).slice(0, 6), (b) =>
+    b.toString(16).padStart(2, "0"),
+  ).join("");
+  return {
+    rid,
+    address,
+    code,
+    expires: link.expires,
+    async receive() {
+      const result = await link.status();
+      if (!result.ciphertext)
+        throw new PaymentError(
+          "Подтвердите перенос в Telegram и повторите получение.",
+        );
+      const raw = new Uint8Array(
+        await crypto.subtle.decrypt(
+          { name: "RSA-OAEP", label: bytes(context) },
+          pair.privateKey,
+          decode(result.ciphertext),
+        ),
+      );
+      try {
+        const secret = new TextDecoder().decode(raw);
+        check(key(secret).publicKey() === address);
+        return secret;
+      } finally {
+        raw.fill(0);
+      }
+    },
+  };
+}
+export async function enroll(g: Grant, mode: Mode) {
+  const { pair, recipient } = await generate();
   const { rid, device } = await request(g, mode, recipient);
   const hash = await crypto.subtle.digest(
     "SHA-256",

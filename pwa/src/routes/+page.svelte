@@ -54,7 +54,7 @@
     envelope = view;
   }
   import Orders from "../lib/Orders.svelte";
-  import { currentOrder, type OrderDraft } from "../lib/orders";
+  import { amountText, currentOrder, type OrderDraft } from "../lib/orders";
   let orderDraft = $state<OrderDraft>();
   import Updates from "../lib/Updates.svelte";
   import { onMount } from "svelte";
@@ -355,7 +355,29 @@
   }
   let timer: ReturnType<typeof setTimeout>;
 
-  let external = $state(false);
+  let funds = $state<Awaited<ReturnType<typeof w.transferBalances>>>();
+  let fundsStatus = $state("");
+  const selected = $derived(funds?.limits.find((x) => x.id === asset));
+  let fundsVersion = 0;
+  async function loadFunds() {
+    const version = ++fundsVersion;
+    funds = undefined;
+    fundsStatus = "Проверяем баланс…";
+    try {
+      const data = await w.transferBalances(a);
+      if (version !== fundsVersion || screen !== "Перевод") return;
+      funds = data;
+      assets = data.b.assets;
+      cache = data.b.value + " XLM · " + data.b.date;
+      if (free && !asset)
+        asset =
+          assets.find((x) => x.transfer && x.issuer && x.issuer !== a)?.id ??
+          "";
+    } catch {
+      if (version === fundsVersion)
+        fundsStatus = "Не удалось проверить баланс. Обновите активы.";
+    }
+  }
   let updating = $state(false);
   let nextBuild = $state(""),
     reviewing = $state(false),
@@ -382,6 +404,7 @@
       invoice = result;
   }
   function navigate(next: string) {
+    quick = false;
     if (next !== "Добавить") telegram = false;
     requesting = false;
     requestAsset = "native";
@@ -644,16 +667,63 @@
   const telegramWatch = $derived(
     grants.some((g) => g.address === a && g.kind === "watch"),
   );
+  let copying = $state<Awaited<ReturnType<typeof container.localCopy>>>();
+  let quick = $state(false);
+  const method =
+    import.meta.env.VITE_ANDROID === "1" ? "Биометрия Android" : "Passkey";
+  async function saved(id: string, pass: string) {
+    const setup = quick;
+    quick = false;
+    if (setup) {
+      try {
+        await w.unlock(id, pass);
+        await w.enroll(id);
+      } catch {
+        await select(id);
+        status = "Ключ сохранён. Быстрый вход не настроен. Используйте пароль.";
+        return false;
+      } finally {
+        w.lock();
+      }
+    }
+    await select(id);
+    return true;
+  }
+  async function receiveCopy() {
+    const item = copying,
+      pass = password;
+    if (!item || item.address !== a || !watch) return;
+    if (pass.length < 12 || pass.length > 256)
+      throw new w.PaymentError("Введите пароль от 12 до 256 символов.");
+    const version = selectionVersion;
+    try {
+      const value = await item.receive();
+      if (version !== selectionVersion || item !== copying) return;
+      await w.attach(item.address, value, pass);
+      copying = undefined;
+      if (await saved(item.address, pass))
+        status = "Ключ сохранён на устройстве.";
+    } catch (err) {
+      if (err instanceof w.PaymentError) throw err;
+      copying = undefined;
+      throw new w.PaymentError(
+        "Получить ключ не удалось. Начните перенос заново.",
+      );
+    } finally {
+      password = "";
+    }
+  }
   async function add() {
     if (mode === "Наблюдение") {
       await select(await w.watch(to));
       return;
     }
-    if (password.length < 12) {
-      status = "Введите локальный пароль от 12 символов.";
+    if (password.length < 12 || password.length > 256) {
+      status = "Введите локальный пароль от 12 до 256 символов.";
       return;
     }
     if (attaching) {
+      const pass = password;
       const id = a;
       if (!watch || remote?.kind === "free") return;
       const input = mode === "Импорт" ? secret : files?.[0];
@@ -664,7 +734,7 @@
         secret = password = recovery = "";
         files = undefined;
       }
-      await select(id);
+      if (!(await saved(id, pass))) return;
       status = "Ключ сохранён на устройстве. Откройте кошелёк для подписи.";
       return;
     }
@@ -674,7 +744,7 @@
       mode === "Из копии" ? files?.[0] : undefined,
       recovery,
     );
-    await select(id);
+    if (!(await saved(id, password))) return;
     status = verified
       ? "Кошелёк восстановлен. Копия проверена."
       : !w.generated(id)
@@ -686,6 +756,17 @@
   }
 </script>
 
+{#snippet protection()}
+  <p>Защита хранилища · локальный пароль</p>
+  {#if device}<label>
+      <input type="checkbox" bind:checked={quick} /> Добавить быстрый вход · {method}
+    </label>
+    <p>Пароль останется доступен для входа.</p>
+  {:else if import.meta.env.VITE_ANDROID === "1"}<p>
+      Защищённая биометрия недоступна. Проверьте настройки отпечатка и Android
+      System WebView.
+    </p>{/if}
+{/snippet}
 <svelte:head>
   <title>{isTestnet ? "MTL · Testnet" : "MTL Wallet"}</title>
 </svelte:head>
@@ -826,6 +907,13 @@
     {/if}
     <div role="status">{busy ? "Подождите…" : status}</div>
     <Link
+      importWatch={async (addresses) => {
+        const existing = new Set(w.list());
+        for (const id of addresses) if (!existing.has(id)) await w.watch(id);
+        await select(addresses[0]);
+        status =
+          "Адреса из Telegram сохранены для наблюдения. Существующие ключи сохранены.";
+      }}
       bind:registered
       bind:cloud
       bind:linking
@@ -941,11 +1029,17 @@
               {#if mode === "Импорт"}<label>
                   {isTestnet ? "Тестовый секрет" : "Секретный ключ"}<input
                     placeholder="S…"
+                    autocomplete="off"
+                    autocapitalize="off"
+                    spellcheck="false"
                     type="password"
                     bind:value={secret}
                   />
                 </label>
-              {:else if mode === "Из копии"}
+                <p>
+                  Для импорта нужен только локальный пароль. Passkey не
+                  требуется.
+                </p>{:else if mode === "Из копии"}
                 <label>Файл<input type="file" bind:files /></label>
                 <label>
                   Пароль копии<input type="password" bind:value={recovery} />
@@ -958,7 +1052,7 @@
                   Ключ хранится в этом браузере. После создания скачайте копию
                   на случай очистки данных.
                 </p>{/if}
-              <label>
+              {@render protection()}<label>
                 Локальный пароль · от 12 символов<input
                   type="password"
                   bind:value={password}
@@ -1135,6 +1229,7 @@
                       )?.id ?? "";
                   }
                   navigate("Перевод");
+                  void loadFunds();
                 }}
               >
                 <svg aria-hidden="true" viewBox="0 0 24 24">
@@ -1156,11 +1251,13 @@
                 <path d="M5 19v-8M12 19V4M19 19V8" />
               </svg>Ордера
             </button>
-            <button onclick={() => run(openMtlap)}>
-              <svg aria-hidden="true" viewBox="0 0 24 24">
-                <path d="M3 18V6l9 10 9-10v12" />
-              </svg>MTLAP
-            </button>
+            {#if assets.some((x) => x.code === "MTLAP" && x.issuer === "GCNVDZIHGX473FEI7IXCUAEXUJ4BGCKEMHF36VYP5EMS7PX2QBLAMTLA" && Number(x.value) > 0)}<button
+                onclick={() => run(openMtlap)}
+              >
+                <svg aria-hidden="true" viewBox="0 0 24 24">
+                  <path d="M3 18V6l9 10 9-10v12" />
+                </svg>MTLAP
+              </button>{/if}
           </div>
         </article>
         {#if common}<p>
@@ -1244,6 +1341,49 @@
                 Для переноса через бота при привязке выберите «Заявки на
                 подпись».
               </p>
+            {/if}
+            {#if !isTestnet && !remote && watch && !hasKey}
+              {#if copying?.address === a}
+                <p>
+                  Для личного платного кошелька. В течение двух минут отправьте
+                  команду боту и введите код только в своём чате.
+                </p>
+                {#if telegramLink(copying.rid)}<a
+                    href={telegramLink(copying.rid)}
+                    target="_blank"
+                    rel="noreferrer"
+                  >
+                    Открыть Telegram
+                  </a>{/if}
+                <code>/pwakey {copying.rid}</code>
+                <p>Код подтверждения · {copying.code}</p>
+                {@render protection()}
+                <label>
+                  Новый локальный пароль от 12 символов<input
+                    type="password"
+                    autocomplete="new-password"
+                    bind:value={password}
+                  />
+                </label>
+                <button onclick={() => run(receiveCopy)}>Получить ключ</button>
+                <button
+                  onclick={() => {
+                    copying = undefined;
+                    password = "";
+                    quick = false;
+                  }}
+                >
+                  Отменить перенос
+                </button>
+              {:else}<button
+                  onclick={() =>
+                    run(async () => {
+                      const id = a;
+                      copying = await container.localCopy(id);
+                    })}
+                >
+                  Перенести ключ из Telegram без Passkey
+                </button>{/if}
             {/if}
             {#if hasKey}
               <button onclick={() => run(() => select(a))}>
@@ -1954,6 +2094,10 @@
                 {#each op.lines as line}<p><bdi>{line}</bdi></p>{/each}
               </div>
             {/each}
+            {#if !remote && !requestInfo && !orderDraft && !swapQuote && !trustDraft && !reviewingMtlap}<p>
+                Для внешнего XDR баланс, номер и линии доверия в сети не
+                проверяются.
+              </p>{/if}
             <p>Хеш · {networkLabel}</p>
             <code>{envelope.hash}</code>
             {#if signed}
@@ -2032,9 +2176,30 @@
             {#if free}<p>
                 Бесплатный кошелёк · можно переводить только токены. XLM нужны
                 для комиссии.
-              </p>{/if}<button onclick={() => run(refresh)}>
-              Обновить активы
-            </button>
+              </p>{/if}<button onclick={loadFunds}> Обновить активы </button>
+
+            {#if selected}
+              <p>
+                <span>Баланс · {selected.value} {selected.code}</span><br
+                /><span>В ордерах · {selected.locked} {selected.code}</span><br
+                /><span>
+                  Доступно · {amountText(selected.max)}
+                  {selected.code}
+                </span>
+              </p>
+              {#if !funds?.funded}<p>
+                  Недостаточно XLM для резерва и комиссии.
+                </p>{/if}
+              <button
+                disabled={!selected.max}
+                onclick={() => {
+                  resetDraft();
+                  amount = amountText(selected.max);
+                }}
+              >
+                Максимум
+              </button>
+            {:else if !funds}<p>{fundsStatus}</p>{/if}
             <p>Текстовый Memo виден всем. Комиссия 0.0000100 XLM.</p>
             <input
               oninput={resetDraft}
@@ -2045,6 +2210,7 @@
             <input
               oninput={resetDraft}
               aria-label="Сумма"
+              inputmode="decimal"
               placeholder="0.0000000"
               bind:value={amount}
             /><label>
@@ -2053,7 +2219,6 @@
             <button
               onclick={() =>
                 run(async () => {
-                  external = false;
                   const current = remote?.grantId;
                   const built = await w.build(a, to, amount, asset, memo);
                   if (current !== remote?.grantId || screen !== "Перевод")
@@ -2064,24 +2229,6 @@
                 })}
             >
               Подготовить
-            </button>
-            <textarea
-              aria-label="XDR"
-              placeholder="Или вставьте XDR"
-              bind:value={raw}
-              oninput={() => {
-                draft = undefined;
-                signed = "";
-              }}></textarea>
-            <button
-              onclick={() =>
-                run(() => {
-                  external = true;
-                  draft = w.review(raw, a);
-                  signed = "";
-                })}
-            >
-              Проверить XDR
             </button>
           {:else}
             <button
@@ -2106,10 +2253,7 @@
                 {draft.memo ? JSON.stringify(draft.memo) : "нет"}
               </bdi>
             </p>
-            {#if external && !remote}<p>
-                Для внешнего XDR баланс, номер и линии доверия в сети не
-                проверяются.
-              </p>{/if}
+
             <p>
               Комиссия 0.0000100 XLM · № {draft.sequence} · до {draft.expires}
             </p>

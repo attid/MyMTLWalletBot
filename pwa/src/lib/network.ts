@@ -1,6 +1,7 @@
 import { horizon } from "./stellar-network";
 import { horizonAsset } from "./assets";
 import {
+  available,
   address,
   check,
   describe,
@@ -101,6 +102,26 @@ export async function balance(a: string) {
     date: new Date().toISOString(),
   };
 }
+async function baseReserve() {
+  const ledgers = await request("/ledgers?order=desc&limit=1");
+  return BigInt(ledgers._embedded.records[0].base_reserve_in_stroops);
+}
+export async function transferBalances(a: string) {
+  const [b, reserve] = await Promise.all([balance(a), baseReserve()]);
+  const native = b.snapshot.balances.find((l) => l.asset_type === "native")!;
+  const funded = available(b.snapshot, reserve, native) >= 0n;
+  const limits = b.snapshot.balances
+    .filter((l) => describe(l).transfer)
+    .map((l) => {
+      const max = available(b.snapshot, reserve, l);
+      return {
+        ...describe(l),
+        locked: l.selling_liabilities,
+        max: funded && max > 0n ? max : 0n,
+      };
+    });
+  return { b, limits, funded };
+}
 export async function build(
   a: string,
   to: string,
@@ -113,10 +134,11 @@ export async function build(
   } catch {
     throw new PaymentError("Нужен корректный публичный адрес G…");
   }
-  const [from, dest, ledgers] = await Promise.all([
-    balance(a),
-    balance(to),
-    request("/ledgers?order=desc&limit=1"),
+  const source = balance(a);
+  const [from, dest, reserve] = await Promise.all([
+    source,
+    a === to ? source : balance(to),
+    baseReserve(),
   ]);
   return prepare(
     a,
@@ -126,7 +148,7 @@ export async function build(
     memo,
     from.snapshot,
     dest.snapshot,
-    BigInt(ledgers._embedded.records[0].base_reserve_in_stroops),
+    reserve,
   );
 }
 export async function history(a: string) {

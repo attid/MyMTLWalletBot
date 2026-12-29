@@ -133,3 +133,60 @@ def test_device_and_count_reserved_only_after_approval(store, monkeypatch):
     with pytest.raises(HTTPException) as error:
         link.status(body)
     assert error.value.status_code == 403
+
+
+def test_watch_requires_separate_proof_and_consumes_approval(store, monkeypatch):
+    record = json.loads(store.get.return_value)
+    record["available"]["2"] = {"address": "other"}
+    record["key"] = "public"
+    store.get.return_value = json.dumps(record)
+    monkeypatch.setattr(link, "wallets", lambda *_: record["available"])
+    verifier = Mock()
+    monkeypatch.setattr(link, "public", lambda _: verifier)
+    body = link.Status(rid=RID, proof="A" * 86, watch=True)
+    assert "addresses" not in link.status(body)
+    link.bot(link.Bot(rid=RID, owner=3, action="approve", ids=["1"]))
+    store.get.return_value = store.eval.call_args.args[-1]
+    verifier.verify.side_effect = link.InvalidSignature()
+    with pytest.raises(HTTPException) as denied:
+        link.status(body)
+    assert denied.value.status_code == 403
+    verifier.verify.side_effect = None
+    assert link.status(body) == {"addresses": ["a"]}
+    assert (
+        verifier.verify.call_args.args[1] == f"mtl-{link.NETWORK}.watch.{RID}".encode()
+    )
+    store.get.return_value = store.eval.call_args.args[-1]
+    with pytest.raises(HTTPException) as replay:
+        link.status(body)
+    assert replay.value.status_code == 409
+
+
+def test_local_copy_is_single_use_and_never_a_grant(store, monkeypatch):
+    monkeypatch.setattr(link, "MAINNET", True)
+    monkeypatch.setattr(link, "operations_enabled", lambda: True)
+    verifier = Mock()
+    monkeypatch.setattr(link, "public", lambda _: verifier)
+    target = {"address": "G" + "A" * 55, "recipient": "A" * 563}
+    store.get.return_value = json.dumps(
+        dict(state="copy", key="public", target=target, expires=time.time() + 60)
+    )
+    status = link.Status(rid=RID, proof="A" * 86)
+    assert link.status(status) == {"state": "pending"}
+
+    def send(action, ids=None):
+        return link.bot(link.Bot(rid=RID, owner=3, action=action, ids=ids or []))
+
+    with pytest.raises(HTTPException):
+        send("open")
+    assert send("copy_open") == target
+    assert send("copy_send", ["A" * 512]) == {"state": "sealed"}
+    store.get.return_value = store.eval.call_args.args[-1]
+    verifier.verify.side_effect = link.InvalidSignature()
+    with pytest.raises(HTTPException):
+        link.status(status)
+    verifier.verify.side_effect = None
+    assert link.status(status) == {"ciphertext": "A" * 512}
+    store.get.return_value = store.eval.call_args.args[-1]
+    with pytest.raises(HTTPException):
+        link.status(status)
