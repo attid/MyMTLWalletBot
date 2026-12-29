@@ -8,6 +8,7 @@ import httpx
 import redis
 from fastapi import HTTPException
 
+import diagnostics as diag
 from inbox import QUEUE, verify
 from web_origin import MAINNET, operations_enabled
 
@@ -51,8 +52,14 @@ def deliver(store, key, signed):
                 item["state"] = "sent"
     except HTTPException:
         item["state"] = "rejected"
-    except (httpx.HTTPError, KeyError, ValueError, TypeError):
+    except (httpx.HTTPError, KeyError, ValueError, TypeError) as exc:
+        diag.event("dispatch.failed", error=exc, level=40)
         item["state"] = "unknown"
+    diag.event(
+        "dispatch." + item["state"],
+        rid=key,
+        level=40 if item["state"] == "unknown" else 20,
+    )
     store.set(key, json.dumps(item), ex=600, xx=True)
 
 
@@ -62,12 +69,13 @@ if __name__ == "__main__":
             raise RuntimeError("Mainnet inbox disabled")
         from link import redis_password
 
-        store = redis.Redis(
+        store = diag.Redis(
             host="wallet-redis", password=redis_password(), decode_responses=True
         )
     else:
-        store = redis.Redis(host="redis", decode_responses=True)
+        store = diag.Redis(host="redis", decode_responses=True)
     # Single dispatcher. Recover the reserved job before claiming another.
+    diag.event("dispatch.ready")
     processing = QUEUE + ":processing"
     while True:
         try:
@@ -93,5 +101,6 @@ if __name__ == "__main__":
                 processing,
                 job,
             )
-        except redis.RedisError:
+        except redis.RedisError as exc:
+            diag.event("dispatch.redis_failed", error=exc, level=40)
             time.sleep(2)

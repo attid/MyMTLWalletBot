@@ -16,6 +16,7 @@ from pydantic import BaseModel, ConfigDict, Field
 from webauthn import verify_authentication_response
 from webauthn.helpers.exceptions import WebAuthnException
 
+import diagnostics as diag
 from registry import WALLETS, manage_locked, owner_epoch, signer_addresses, transaction
 from web_origin import MAINNET, NETWORK, ORIGIN, RP_ID, operations_enabled
 
@@ -94,7 +95,8 @@ def verify_user(cur, device, credential, challenge, cid, credential_key, counter
             credential_current_sign_count=counter,
             require_user_verification=True,
         )
-    except (WebAuthnException, ValueError, KeyError, TypeError):
+    except (WebAuthnException, ValueError, KeyError, TypeError) as exc:
+        diag.event("passkey.rejected", error=exc, level=30)
         raise HTTPException(403) from None
     if result.credential_id != decode(cid):
         raise HTTPException(403)
@@ -182,6 +184,7 @@ def install(app, store):
         return {"nonce": nonce}
 
     def authorize(cur, request, action, binding=""):
+        diag.event("session.authorize", level=10)
         key, (device, owner, epoch) = session(request)
         nonce = request.headers.get("x-mtl-nonce", "")
         if len(nonce) != 43 or store.getdel("proof:" + nonce) != key + "." + action:

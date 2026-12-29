@@ -11,6 +11,7 @@ from pydantic import BaseModel, ConfigDict, Field
 from webauthn import verify_authentication_response, verify_registration_response
 from webauthn.helpers.exceptions import WebAuthnException
 
+import diagnostics as diag
 from registry import owner_epoch, transaction
 from sessions import decode, identity, verify_user
 from web_origin import ORIGIN, RP_ID
@@ -102,6 +103,7 @@ def install(app, store, session, authorize):
 
     @app.post("/v1/backups/options")
     def options(body: Options, request: Request):
+        diag.event("backups.options", level=10)
         with transaction() as cur:
             sk, device, owner = authorize(
                 cur,
@@ -152,6 +154,7 @@ def install(app, store, session, authorize):
 
     @app.post("/v1/backups/finish")
     def finish(body: Finish, request: Request):
+        diag.event("backups.finish", level=10)
         sk, (device, owner, epoch) = session(request)
         raw = store.getdel("backup:" + body.challenge)
         if not raw:
@@ -214,6 +217,7 @@ def install(app, store, session, authorize):
 
     @app.post("/v1/backups/recover")
     def recover():
+        diag.event("backups.recover", level=10)
         rate("recovery")
         challenge = secrets.token_urlsafe(32)
         store.set("recover:" + challenge, "1", ex=60)
@@ -221,6 +225,7 @@ def install(app, store, session, authorize):
 
     @app.post("/v1/backups/download")
     def download(body: Assertion):
+        diag.event("backups.download", level=10)
         if not store.getdel("recover:" + body.challenge):
             raise HTTPException(410)
         with transaction() as cur:

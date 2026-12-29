@@ -26,6 +26,7 @@ from stellar_sdk.operation import (
 from stellar_xdr import FreeWalletPolicyError, canonical_free_operation
 from xdrlib3 import Error as XDRError
 
+import diagnostics as diag
 from registry import WALLETS, owner_epoch, transaction
 from sessions import identity, prove, verify_user
 from web_origin import MAINNET
@@ -216,6 +217,7 @@ def install_payments(app, store, sources, session, authorize):
 
     @app.post("/v1/sign/prepare")
     def prepare(body: Prepare, request: Request):
+        diag.event("payments.prepare", level=10)
         session(request)
         tx = canonical(body.unsignedXdr, sources)
         source = tx.transaction.source.account_id
@@ -256,6 +258,7 @@ def install_payments(app, store, sources, session, authorize):
 
     @app.post("/v1/sign/confirm")
     def confirm(body: Confirm, request: Request):
+        diag.event("payments.confirm", level=10)
         key, (device, owner, epoch) = session(request)
         limit(owner, "confirm")
         raw = store.getdel("payment:" + body.requestId)
@@ -335,6 +338,7 @@ def install_payments(app, store, sources, session, authorize):
 
     @app.post("/v1/sign/status")
     def status(body: Ticket, request: Request):
+        diag.event("payments.status", level=10)
         with transaction() as cur:
             _, device, owner = authorize(cur, request, "status", "." + body.requestId)
             limit(owner, "status")

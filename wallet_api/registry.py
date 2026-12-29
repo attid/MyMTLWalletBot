@@ -8,6 +8,7 @@ import firebirdsql
 from fastapi import HTTPException
 from stellar_sdk import Keypair
 
+import diagnostics as diag
 from web_origin import MAINNET, NETWORK, operations_enabled
 
 WALLETS = "wallet_public_accounts" if MAINNET else "mymtlwalletbot"
@@ -29,6 +30,7 @@ SCHEMA = {
 
 @contextmanager
 def transaction():
+    diag.event("db.connect", level=10)
     db = firebirdsql.connect(
         host=os.environ["WALLET_DB_HOST"] if MAINNET else "firebird",
         port=int(os.getenv("WALLET_DB_PORT", "3050")) if MAINNET else 3050,
@@ -42,7 +44,11 @@ def transaction():
     try:
         yield db.cursor()
         db.commit()
-    except Exception:
+        diag.event("db.committed", level=10)
+    except Exception as exc:
+        diag.event(
+            "db.rollback", error=exc, level=30 if isinstance(exc, HTTPException) else 40
+        )
         db.rollback()
         raise
     finally:

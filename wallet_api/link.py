@@ -10,7 +10,6 @@ import time
 from pathlib import Path
 from typing import Literal
 
-import redis
 from cryptography.exceptions import InvalidSignature
 from cryptography.hazmat.primitives import hashes
 from cryptography.hazmat.primitives.asymmetric import ec
@@ -21,6 +20,7 @@ from pydantic import BaseModel, ConfigDict, Field
 from webauthn import verify_registration_response
 from webauthn.helpers.exceptions import WebAuthnException
 
+import diagnostics as diag
 import inbox
 from registry import (
     commit_grants,
@@ -42,7 +42,7 @@ def redis_password():
     return value
 
 
-store = redis.Redis(
+store = diag.Redis(
     password=redis_password() if MAINNET else None,
     host="wallet-redis" if MAINNET else "redis",
     decode_responses=True,
@@ -110,11 +110,11 @@ def public(value):
 
 
 def read(rid):
+    diag.event("redis.link.read", rid=rid, level=10)
     raw = store.get("link:" + rid)
-    if not raw:
-        raise HTTPException(410)
-    r = json.loads(raw)
-    if r["expires"] <= time.time():
+    r = json.loads(raw) if raw else None
+    if not r or r["expires"] <= time.time():
+        diag.event("link.expired_or_missing", rid=rid, level=30)
         raise HTTPException(410)
     return raw, r
 
@@ -170,6 +170,7 @@ def start(body: Start, request: HttpRequest):
     }
     if not store.set("link:" + rid, json.dumps(record), ex=TTL, nx=True):
         raise HTTPException(409)
+    diag.event("link.created", rid=rid)
     return {
         "rid": rid,
         "code": record["code"],
@@ -179,6 +180,7 @@ def start(body: Start, request: HttpRequest):
 
 
 def bot(body: Bot):
+    diag.event("telegram." + body.action, rid=body.rid, count=len(body.ids), level=10)
     if body.permissions and (
         not MAINNET or not operations_enabled() or body.action != "approve"
     ):
@@ -215,6 +217,7 @@ def bot(body: Bot):
         with transaction() as cur:
             epoch = owner_epoch(cur, body.owner)
             available = wallets(cur, body.owner)
+        diag.event("link.open", rid=body.rid, count=len(available))
         if not available:
             raise HTTPException(404)
         if "owner" not in r:
@@ -261,6 +264,11 @@ def bot(body: Bot):
             selected={i: live[i] for i in body.ids},
         )
     replace(body.rid, old, r)
+    diag.event(
+        "link.approved" if r["state"] == "approved" else "link.denied",
+        rid=body.rid,
+        count=len(body.ids),
+    )
     return {"state": r["state"]}
 
 
@@ -289,7 +297,14 @@ def finish(body: Finish):
             ).encode(),
             ec.ECDSA(hashes.SHA256()),
         )
-    except (InvalidSignature, WebAuthnException, ValueError, KeyError, TypeError):
+    except (
+        InvalidSignature,
+        WebAuthnException,
+        ValueError,
+        KeyError,
+        TypeError,
+    ) as exc:
+        diag.event("registration.rejected", rid=body.rid, error=exc, level=30)
         raise HTTPException(403) from None
     device = r.get("device") or secrets.token_urlsafe(24)
     replace(body.rid, old, {"state": "consumed", "expires": r["expires"]})
@@ -304,11 +319,19 @@ def finish(body: Finish):
             credential.sign_count,
         ),
     )
+    diag.event("link.completed", rid=body.rid, count=len(r["selected"]))
     return {"device": device, "count": len(r["selected"])}
 
 
 def status(body: Status):
     _, r = read(body.rid)
+    diag.event(
+        "link.status." + r["state"]
+        if r["state"] in ("approved", "pending", "denied", "consumed")
+        else "link.status.unknown",
+        rid=body.rid,
+        level=10,
+    )
     if r["state"] == "consumed":
         raise HTTPException(409)
     sig = decode(body.proof)
@@ -354,4 +377,6 @@ def register(role):
 
 
 def factory():
-    return register(os.environ["LINK_ROLE"])
+    role = os.environ["LINK_ROLE"]
+    diag.install(app, role)
+    return register(role)

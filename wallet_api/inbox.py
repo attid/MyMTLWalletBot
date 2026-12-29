@@ -20,6 +20,7 @@ from stellar_sdk import (
 )
 from stellar_sdk.exceptions import SdkError
 
+import diagnostics as diag
 from registry import WALLETS, owner_epoch, transaction
 from web_origin import MAINNET
 from web_origin import NETWORK as CHAIN
@@ -261,6 +262,7 @@ def telegram(owner, grants, reply=None):
 def install(app, store, session, authorize):
     @app.post("/v1/inbox/list")
     def listing(request: Request):
+        diag.event("inbox.listing", level=10)
         with transaction() as cur:
             _, device, owner = authorize(cur, request, "inbox")
             grants = allowed(cur, device, owner)
@@ -276,6 +278,7 @@ def install(app, store, session, authorize):
 
     @app.post("/v1/inbox/reply")
     def reply(body: Reply, request: Request):
+        diag.event("inbox.reply", level=10)
         _, (_, owner, _) = session(request)
         key = prefix(owner) + body.requestId
         with transaction() as cur:

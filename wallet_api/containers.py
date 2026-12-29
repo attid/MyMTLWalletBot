@@ -9,6 +9,7 @@ from typing import Literal
 from fastapi import HTTPException, Request
 from pydantic import BaseModel, ConfigDict, Field
 
+import diagnostics as diag
 from registry import owner_epoch, transaction
 from sessions import DeviceConfirmation, identity, verify_user
 
@@ -38,6 +39,7 @@ def access(cur, owner, device, gid):
 def install(app, store, session, authorize):
     @app.post("/v1/container/options")
     def options(body: Options, request: Request):
+        diag.event("containers.options", level=10)
         binding = f".{body.grant}.{body.action}.{body.recipient}.{body.digest}"
         with transaction() as cur:
             key, device, owner = authorize(cur, request, "container", binding)
@@ -51,6 +53,7 @@ def install(app, store, session, authorize):
 
     @app.post("/v1/container/finish")
     def finish(body: DeviceConfirmation, request: Request):
+        diag.event("containers.finish", level=10)
         key, (device, owner, epoch) = session(request)
         saved = store.getdel("wrap:" + body.challenge)
         if not saved:

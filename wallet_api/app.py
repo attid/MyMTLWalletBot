@@ -7,6 +7,7 @@ import httpx
 from fastapi import FastAPI, Request
 from fastapi.responses import JSONResponse
 
+import diagnostics as diag
 from web_origin import HOST, ORIGIN, RP_ID, check_network, operations_enabled
 
 
@@ -51,6 +52,7 @@ def create_app(network: str) -> FastAPI:
     async def restrict(request: Request, call_next):
         headers = request.headers
         if headers.get("host") != HOST or headers.get("origin", ORIGIN) != ORIGIN:
+            diag.event("host_or_origin.invalid", level=30)
             response = JSONResponse({"code": "forbidden"}, status_code=403)
         elif enabled and request.method == "POST" and request.url.path in paths:
             if (
@@ -58,6 +60,7 @@ def create_app(network: str) -> FastAPI:
                 or headers.get("content-type") != "application/json"
                 or headers.get("x-mtl-client") != network
             ):
+                diag.event("client_headers.invalid", level=30)
                 return JSONResponse(
                     {"code": "forbidden"},
                     status_code=403,
@@ -100,7 +103,10 @@ def create_app(network: str) -> FastAPI:
             path = request.url.path
             if path not in paths and path != "/v1/wallets":
                 return JSONResponse({"code": "missing"}, status_code=404)
-            headers = {"Content-Type": "application/json"}
+            headers = {
+                "Content-Type": "application/json",
+                "X-Wallet-Trace": diag.trace.get(),
+            }
             if network == "mainnet" and path == "/v1/link/start":
                 headers["X-Wallet-Client-IP"] = request.headers.get(
                     "x-wallet-client-ip", ""
@@ -143,12 +149,14 @@ def create_app(network: str) -> FastAPI:
                 if "set-cookie" in result.headers:
                     response.headers["set-cookie"] = result.headers["set-cookie"]
                 return response
-            except httpx.HTTPError:
+            except httpx.HTTPError as exc:
+                diag.event("relay.failed", error=exc, level=40)
                 return JSONResponse({"code": "unavailable"}, status_code=503)
 
         for path in paths:
             api.post(path)(relay)
         api.get("/v1/wallets")(relay)
+    diag.install(api, "wallet-api")
     return api
 
 
