@@ -114,7 +114,7 @@ jobs:
           python-version: "3.12"
 
       - name: Setup uv
-        uses: astral-sh/setup-uv@37802adc94f370d6bfd71619e3f0bf239e1f7fcc4a7b6c09 # v7
+        uses: astral-sh/setup-uv@37802adc94f370d6bfd71619e3f0bf239e1f3b78 # v7
 
       - name: Setup just
         uses: taiki-e/install-action@d48787785cf9b909edfea8985f37cd2b12f09e4e # just
@@ -142,7 +142,7 @@ jobs:
           python-version: "3.12"
 
       - name: Setup uv
-        uses: astral-sh/setup-uv@37802adc94f370d6bfd71619e3f0bf239e1f7fcc4a7b6c09 # v7
+        uses: astral-sh/setup-uv@37802adc94f370d6bfd71619e3f0bf239e1f3b78 # v7
 
       - name: Setup just
         uses: taiki-e/install-action@d48787785cf9b909edfea8985f37cd2b12f09e4e # just
@@ -160,7 +160,7 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5
-      - uses: astral-sh/setup-uv@37802adc94f370d6bfd71619e3f0bf239e1f7fcc4a7b6c09 # v7
+      - uses: astral-sh/setup-uv@37802adc94f370d6bfd71619e3f0bf239e1f3b78 # v7
       - working-directory: wallet_api
         run: |
           uv lock --check
@@ -223,7 +223,7 @@ jobs:
 
       - name: Set up Docker Buildx
         if: matrix.changed == 'true'
-        uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc94713f497069 # v4
+        uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069 # v4
 
       - name: Log in to GitHub Container Registry
         if: matrix.changed == 'true'
