@@ -169,7 +169,12 @@ def test_local_copy_is_single_use_and_never_a_grant(store, monkeypatch):
     monkeypatch.setattr(link, "public", lambda _: verifier)
     target = {"address": "G" + "A" * 55, "recipient": "A" * 563}
     store.get.return_value = json.dumps(
-        dict(state="copy", key="public", target=target, expires=time.time() + 60)
+        {
+            "state": "copy",
+            "key": "public",
+            "target": target,
+            "expires": time.time() + 60,
+        }
     )
     status = link.Status(rid=RID, proof="A" * 86)
     assert link.status(status) == {"state": "pending"}
