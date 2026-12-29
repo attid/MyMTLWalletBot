@@ -118,10 +118,10 @@ export async function startLink(label: string) {
     ["sign", "verify"],
   );
   const key = encode(await crypto.subtle.exportKey("raw", pair.publicKey));
-  const { rid, code, fingerprint } = (await request("start", {
+  const { rid, code, fingerprint, expires } = (await request("start", {
     key,
     label,
-  })) as { rid: string; code: string; fingerprint: string };
+  })) as { rid: string; code: string; fingerprint: string; expires?: number };
   const prove = async (message: string) =>
     encode(
       await crypto.subtle.sign(
@@ -130,15 +130,19 @@ export async function startLink(label: string) {
         new TextEncoder().encode(message),
       ),
     );
+  const status = async () =>
+    request("status", {
+      rid,
+      proof: await prove(domain + ".status." + rid),
+    });
   return {
     rid,
     code,
     fingerprint,
+    status,
+    expires: expires ? expires * 1000 : Date.now() + 120000,
     async finish() {
-      const { state, challenge, device, count } = await request("status", {
-        rid,
-        proof: await prove(domain + ".status." + rid),
-      });
+      const { state, challenge, device, count } = await status();
       if (state !== "approved") throw Error(state);
       check(
         typeof device === "string" &&
@@ -354,9 +358,7 @@ export async function session(action: "wallets" | "logout") {
   return result;
 }
 export const alias = (g: Grant) =>
-  localStorage.getItem("alias/" + g.grantId) ||
-  g.name ||
-  { free: "Бесплатный", paid: "Платный", watch: "Наблюдение" }[g.kind];
+  localStorage.getItem("alias/" + g.grantId) || g.name || "Кошелёк";
 export function renameGrant(g: Grant, name: string) {
   localStorage.setItem("alias/" + g.grantId, name.trim().slice(0, 32));
 }

@@ -682,7 +682,7 @@
         : "Кошелёк добавлен. Откройте его и нажмите «Сделать копию».";
   }
   function short(id: string) {
-    return id.slice(0, 6) + "…" + id.slice(-6);
+    return id.slice(0, 4) + "…" + id.slice(-4);
   }
 </script>
 
@@ -829,7 +829,8 @@
       bind:registered
       bind:cloud
       bind:linking
-      show={(!restoring && screen === "Добавить") || screen === "Настройки"}
+      show={(!restoring && screen === "Добавить" && (isTestnet || choosing)) ||
+        screen === "Настройки"}
       {change}
     />
     {#if cloud && screen === "Добавить" && !attaching}<Cloud
@@ -838,7 +839,7 @@
         {select}
       />{/if}
     {#if screen === "Добавить" || attaching}
-      {#if !restoring}
+      {#if !restoring && (isTestnet || !linking)}
         <section>
           {#if attaching}
             <small>ЛОКАЛЬНАЯ ПОДПИСЬ</small>
@@ -870,9 +871,6 @@
                 Создайте кошелёк или подключите существующий. Для просмотра
                 баланса достаточно публичного адреса.
               </p>{/if}
-            <button class="tg" onclick={() => fromTelegram()}>
-              Ввести адрес из Telegram вручную
-            </button>
             {#each modes as choice, index}
               <button
                 class="choice"
@@ -887,7 +885,7 @@
                   "Создать новый кошелёк",
                   "Ввести приватный ключ",
                   "Восстановить из файла",
-                  "Наблюдать за адресом",
+                  "Ввести публичный ключ",
                 ][index]}<span aria-hidden="true">›</span>
               </button>
             {/each}
@@ -1002,15 +1000,18 @@
           }}
         >
           {#each accounts as id}<option value={id}>
-              {!remote && id === a ? name : w.name(id)} · {id.slice(
-                0,
-                5,
-              )}…{id.slice(-5)} · {w.readonly(id) ? "Просмотр" : "Локальный"}
+              {!remote && id === a ? name : w.name(id)} · {short(id)} · {w.readonly(
+                id,
+              )
+                ? "Просмотр"
+                : "Локальный"}
             </option>{/each}
           {#each grants as grant}<option value={grant.grantId}>
               {grant.grantId === remote?.grantId ? name : alias(grant)} · {short(
                 grant.address,
-              )} · Сервер
+              )}{#if grant.kind === "free"}
+                · Free{:else if grant.kind === "watch"}
+                · Только просмотр{/if}
             </option>{/each}
         </select>
         <button
@@ -1088,11 +1089,9 @@
         {/if}
         <article>
           {#if remote}<div class="server-name">
-              {name} · {remote.kind === "free"
-                ? "бесплатный"
-                : remote.kind === "paid"
-                  ? "платный"
-                  : "наблюдение"}
+              {name}{#if remote.kind === "free"}
+                · Free{:else if remote.kind === "watch"}
+                · Только просмотр{/if}
             </div>{/if}
           <small>
             {remote
@@ -1435,8 +1434,8 @@
                 {#each receiveTokens as token}<option value={token.id}>
                     {token.code} · {token.issuer?.slice(
                       0,
-                      6,
-                    )}…{token.issuer?.slice(-6)}
+                      4,
+                    )}…{token.issuer?.slice(-4)}
                   </option>{/each}
               </select>
             </label>
@@ -2615,10 +2614,6 @@
   }
   .choice span {
     font-size: 20px;
-  }
-  .tg {
-    background: #12699e;
-    width: 100%;
   }
   .dock {
     position: fixed;

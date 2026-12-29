@@ -29,6 +29,7 @@ try {
   page.on("pageerror", (error) => errors.push(error.message));
   const rid = "a".repeat(32);
   const device = "b".repeat(32);
+  let approval = "expired";
   const challenge = "c".repeat(32);
   await page.route("**/*", (route) => {
     const url = new URL(route.request().url());
@@ -53,6 +54,10 @@ try {
         });
       assert.equal(body.rid, rid);
       assert(body.proof);
+      if (url.pathname === "/api/v1/link/status" && approval === "expired")
+        return route.fulfill({ status: 410, json: {} });
+      if (url.pathname === "/api/v1/link/status" && approval === "pending")
+        return route.fulfill({ json: { state: "pending" } });
       if (url.pathname === "/api/v1/link/status")
         return route.fulfill({
           json: { state: "approved", device, challenge, count: 1 },
@@ -143,6 +148,10 @@ try {
   await page.goto(origin);
   page.setDefaultTimeout(5000);
   if (mainnet) {
+    await expect(
+      page.getByText("Ввести адрес из Telegram вручную"),
+    ).toHaveCount(0);
+    await expect(page.getByText("Ввести публичный ключ")).toBeVisible();
     await page.getByText("Импортировать кошельки из Telegram").click();
     const cdp = await page.context().newCDPSession(page);
     await cdp.send("WebAuthn.enable");
@@ -157,10 +166,25 @@ try {
     });
     await page.getByLabel("Название устройства").fill("Android");
     await page.getByText("Получить код").click();
+    await expect(page.getByText(/Время вышло/)).toBeVisible();
+    approval = "pending";
+    await page.getByText("Получить код").click();
+    await expect(page.getByText("Скопировать команду")).toHaveCount(0);
+    await page.getByText("Не открывается Telegram?").click();
+    await expect(page.getByText("Скопировать команду")).toBeVisible();
+    await expect(page.getByText("Открыть Telegram")).toHaveCount(0);
+    await page.getByText("Назад", { exact: true }).click();
     await expect(page.getByText("Открыть Telegram")).toHaveAttribute(
       "href",
       "https://t.me/WalletTestBot?start=pwa_" + rid,
     );
+    await expect(page.getByText("Завершить подключение")).toHaveCount(0);
+    approval = "approved";
+    await page.evaluate(() => {
+      window.dispatchEvent(new Event("mtl-lock"));
+      document.dispatchEvent(new Event("visibilitychange"));
+    });
+    await expect(page.getByText(/Выбор подтверждён/)).toBeVisible();
     await page.getByText("Завершить подключение").click();
     await expect(page.getByText("Устройство зарегистрировано")).toBeVisible();
     await page.getByText("Создать новый кошелёк").click();

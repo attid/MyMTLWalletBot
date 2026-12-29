@@ -49,6 +49,9 @@ try {
   await click("Импортировать кошельки из Telegram");
   await click("Закрыть");
   await click("Ввести приватный ключ");
+  await expect(
+    page.getByText("Импортировать кошельки из Telegram"),
+  ).toHaveCount(0);
   const k = Keypair.random();
   const pwd = page.getByLabel(/Локальный пароль/);
   await page.locator('[placeholder="S…"]').fill(k.secret());

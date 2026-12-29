@@ -280,6 +280,9 @@ async def test_mainnet_select_all_view_only(
         for r in reversed(mock_telegram)
         if "reply_markup" in r["data"]
     )
+    buttons = json.loads(markup)["inline_keyboard"]
+    assert "GAAA…AAAA" in buttons[0][0]["text"]
+    assert "платный" not in buttons[0][0]["text"]
     assert ":approve" in markup
     assert not any(
         action in markup
@@ -287,6 +290,7 @@ async def test_mainnet_select_all_view_only(
     )
     await feed(create_callback_update(123, "wl:" + rid + ":approve", 3))
     call.assert_awaited_with(rid, 123, "approve", ["1", "2"])
+    assert "Вернитесь в MTL Wallet" in str(mock_telegram[-1])
 
 
 @pytest.mark.asyncio

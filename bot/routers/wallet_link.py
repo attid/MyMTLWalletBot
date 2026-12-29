@@ -184,7 +184,7 @@ def make_router(
                     await send_message(
                         session,
                         user,
-                        "Подтверждено. Завершите в PWA."
+                        "Выбор подтверждён. Вернитесь в MTL Wallet и нажмите «Завершить подключение». Ключи кошельков не передаются."
                         if action != "deny"
                         else "Подключение отклонено.",
                         app_context=app_context,
@@ -220,9 +220,13 @@ def make_router(
 
             buttons = []
             for i, v in available.items():
+                suffix = {
+                    "просмотр": " · Только просмотр",
+                    "бесплатный": " · Free",
+                }.get(v["kind"], "")
                 row = [
                     button(
-                        f"{'☑' if i in selected else '☐'} {v['kind']} {v['address'][:6]}…{v['address'][-6:]}",
+                        f"{'☑' if i in selected else '☐'} {v['address'][:4]}…{v['address'][-4:]}{suffix}",
                         i,
                     )
                 ]
@@ -263,9 +267,9 @@ def make_router(
                     buttons.append(
                         [
                             button(
-                                "Заявки в PWA" + suffix
+                                "Заявки в MTL Wallet" + suffix
                                 if token
-                                else "Получать заявки на подпись в PWA",
+                                else "Получать заявки на подпись в MTL Wallet",
                                 f"both.{token}" if token else "approve_inbox",
                             )
                         ]
@@ -304,7 +308,7 @@ def make_router(
                     else ""
                 )
                 + (
-                    "\n«Копии» разрешает устройству создавать и удалять зашифрованные копии этого адреса. Загрузку нужно подтвердить отдельно в PWA."
+                    "\n«Копии» разрешает устройству создавать и удалять зашифрованные копии этого адреса. Загрузку нужно подтвердить отдельно в MTL Wallet."
                     if any(available[i].get("backup") for i in selected)
                     else ""
                 ),
@@ -316,7 +320,7 @@ def make_router(
             await send_message(
                 session,
                 user,
-                "Нет доступных кошельков или запрос недоступен. Начните заново в PWA.",
+                "Нет доступных кошельков или запрос недоступен. Начните заново в MTL Wallet.",
                 app_context=app_context,
             )
 
@@ -399,7 +403,7 @@ def make_router(
                     entries = list(item["grants"].items())
                     for key, address in entries[page : page + 8]:
                         add(
-                            f"Отключить {address[:6]}…{address[-6:]}",
+                            f"Отключить {address[:4]}…{address[-4:]}",
                             [
                                 "ask",
                                 device,

@@ -94,11 +94,62 @@
   let checked = $state(false),
     enabled = $state(false),
     opened = $state(false),
-    label = $state("Мой компьютер"),
+    label = $state(
+      import.meta.env.VITE_ANDROID === "1" ? "Мой телефон" : "Мой компьютер",
+    ),
     busy = $state(false),
     message = $state(""),
     count = $state(0);
   let pending = $state<Awaited<ReturnType<typeof startLink>>>();
+  const url = $derived(pending ? telegramLink("pwa_" + pending.rid) : "");
+  let approved = $state(false),
+    manual = $state(false),
+    seconds = $state(0);
+  let checking = false,
+    retryAt = 0;
+  function expire() {
+    pending = undefined;
+    message = "Время вышло. Получите новый код и повторите выбор в Telegram.";
+  }
+  async function poll() {
+    const current = pending;
+    if (isTestnet || !current || busy || document.hidden) return;
+    seconds = Math.max(0, Math.ceil((current.expires - Date.now()) / 1000));
+    if (!seconds) return expire();
+    if (approved || checking || Date.now() < retryAt) return;
+    checking = true;
+    try {
+      const result = await current.status();
+      if (pending !== current) return;
+      if (result.state === "approved") {
+        approved = true;
+        message = "";
+      } else if (result.state === "denied") {
+        pending = undefined;
+        message = "Подключение отклонено в Telegram.";
+      } else if (result.state === "pending") message = "";
+    } catch (err) {
+      if (pending !== current) return;
+      if (err instanceof Error && err.message === "410") expire();
+      else message = "Не удалось проверить ответ. Повторяем автоматически…";
+    } finally {
+      checking = false;
+      retryAt = Date.now() + 2500;
+    }
+  }
+  $effect(() => {
+    if (!pending || isTestnet) return;
+    const timer = setInterval(poll, 1000);
+    const resume = () => {
+      retryAt = 0;
+      void poll();
+    };
+    document.addEventListener("visibilitychange", resume);
+    return () => {
+      clearInterval(timer);
+      document.removeEventListener("visibilitychange", resume);
+    };
+  });
   $effect(() => {
     registered = count > 0;
     linking = waiting || opened || busy;
@@ -155,7 +206,13 @@
         opened = false;
         disconnected = false;
         pending = undefined;
-      } else pending = await startLink(label.trim());
+      } else {
+        approved = false;
+        manual = false;
+        pending = await startLink(label.trim());
+        retryAt = 0;
+        seconds = Math.max(0, Math.ceil((pending.expires - Date.now()) / 1000));
+      }
     } catch (e) {
       const code = e instanceof Error ? e.message : "";
       if (e instanceof PaymentError) {
@@ -171,7 +228,8 @@
             : code === "410"
               ? "Запрос истёк. Начните заново."
               : "Не удалось подключить. Проверьте сеть, название и доступность ключа доступа.";
-      if (code !== "pending") pending = undefined;
+      if (code === "pending") approved = false;
+      else pending = undefined;
     } finally {
       busy = false;
     }
@@ -185,7 +243,7 @@
   </p>
 {/if}
 {#if show && storageWarning}<p role="alert">{storageWarning}</p>{/if}
-{#if enabled && (show || count)}
+{#if enabled && (show || count || opened)}
   <section>
     {#if count && !opened}
       {#if active}
@@ -211,10 +269,15 @@
         <b>
           {disconnected ? "Привязка недоступна" : "Устройство зарегистрировано"}
         </b>
+        {#if !isTestnet && !disconnected}<p>
+            Выбрано кошельков — {count}. Войдите с ключом доступа, чтобы открыть
+            их.
+          </p>{/if}
         <button disabled={waiting} onclick={() => access("login")}>
           Войти с Passkey
         </button>
         {#if disconnected || (!isTestnet && show)}<button
+            class="secondary"
             disabled={waiting}
             onclick={() => {
               opened = true;
@@ -233,53 +296,80 @@
     {:else}
       <h2>Подключение устройства</h2>
       {#if count}<p>
-          Новая привязка заменит старую в этом браузере после подтверждения.
+          Новая привязка заменит старую на этом устройстве после подтверждения.
           Локальные кошельки сохранятся.
         </p>{/if}
       {#if pending}
-        <p>
-          Отправьте команду в личный чат с {isTestnet
-            ? "тестовым ботом"
-            : "ботом MTL"}. Срок действия — 2 минуты.
-        </p>
-        {#if telegramLink("pwa_" + pending.rid)}<a
-            href={telegramLink("pwa_" + pending.rid)}
-            target="_blank"
-            rel="noreferrer"
-          >
-            Открыть Telegram
-          </a>{/if}
-        <code>/linkwallet {pending.rid}</code>
-        <button
-          onclick={async () => {
-            try {
-              await navigator.clipboard.writeText(
-                "/linkwallet " + pending!.rid,
-              );
-            } catch {
-              message = "Выделите команду и скопируйте вручную.";
-            }
-          }}
-        >
-          Скопировать команду
-        </button>
-        <p>Сверьте код и отпечаток в боте. Подтвердите только свои кошельки.</p>
-        <strong>{pending.code}</strong> · {pending.fingerprint.slice(0, 12)}
-        <p>Завершите подключение с помощью ключа доступа устройства.</p>
+        {#if !isTestnet}<p>
+            Осталось {Math.floor(seconds / 60)}:{String(seconds % 60).padStart(
+              2,
+              "0",
+            )}
+          </p>{/if}
+        {#if approved}
+          <p role="status">
+            Выбор подтверждён. Создайте ключ доступа на этом устройстве.
+          </p>
+        {:else}
+          <p>
+            Сверьте код и отпечаток в боте. Выберите кошельки и вернитесь в MTL
+            Wallet.
+          </p>
+          <strong>{pending.code}</strong> · {pending.fingerprint.slice(0, 12)}
+          {#if url && !manual}
+            <a href={url} target="_blank" rel="noreferrer">Открыть Telegram</a>
+            <button class="secondary" onclick={() => (manual = true)}>
+              Не открывается Telegram?
+            </button>
+          {:else}
+            <p>
+              Отправьте команду в личный чат с {isTestnet
+                ? "тестовым ботом"
+                : "ботом MTL"}.
+            </p>
+            <code>/linkwallet {pending.rid}</code>
+            <button
+              onclick={async () => {
+                try {
+                  await navigator.clipboard.writeText(
+                    "/linkwallet " + pending!.rid,
+                  );
+                  message = "Команда скопирована.";
+                } catch {
+                  message = "Выделите команду и скопируйте вручную.";
+                }
+              }}
+            >
+              Скопировать команду
+            </button>
+
+            {#if url}<button class="secondary" onclick={() => (manual = false)}>
+                Назад
+              </button>{/if}
+          {/if}
+          {#if !isTestnet}<p role="status">
+              Ждём подтверждения в Telegram…
+            </p>{/if}
+        {/if}
       {:else}
         <label>
           Название устройства<input maxlength="40" bind:value={label} />
         </label>
         <p>
-          Выберите кошельки и права в боте. Для личной подписи нужен ключ на
-          этом устройстве.
+          Вы импортируете список кошельков. Приватные ключи не передаются,
+          поэтому пароль кошелька не понадобится. Для подписи личным ключом
+          добавьте его отдельно.
         </p>
       {/if}
       {#if message}<p role="alert">{message}</p>{/if}
-      <button disabled={busy || !label.trim()} onclick={act}>
-        {pending ? "Завершить подключение" : "Получить код"}
-      </button>
+      {#if !pending || approved || isTestnet}<button
+          disabled={busy || !label.trim()}
+          onclick={act}
+        >
+          {pending ? "Завершить подключение" : "Получить код"}
+        </button>{/if}
       <button
+        class="secondary"
         disabled={busy}
         onclick={() => {
           opened = false;
@@ -287,7 +377,7 @@
           message = "";
         }}
       >
-        Закрыть
+        {pending ? "Отменить подключение" : "Закрыть"}
       </button>
     {/if}
   </section>
@@ -312,6 +402,20 @@
     font: inherit;
     user-select: all;
   }
+  a {
+    display: block;
+    text-align: center;
+    text-decoration: none;
+    margin: 14px 0 6px;
+  }
+  .secondary {
+    background: transparent;
+    color: light-dark(#12615e, #82eed6);
+  }
+  code {
+    overflow-wrap: anywhere;
+  }
+  a,
   button {
     background: #12645e;
     color: white;

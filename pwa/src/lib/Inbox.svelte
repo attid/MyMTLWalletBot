@@ -221,7 +221,7 @@
           </button>
         {:else}
           <p>
-            {item.source.slice(0, 6)}…{item.source.slice(-6)} · до {new Date(
+            {item.source.slice(0, 4)}…{item.source.slice(-4)} · до {new Date(
               item.expires * 1000,
             ).toLocaleTimeString("ru")}
           </p>
