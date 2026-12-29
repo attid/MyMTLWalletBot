@@ -59,6 +59,20 @@ jobs:
           if-no-files-found: error
           retention-days: 1
 
+      - name: Build and verify Mainnet without signing credentials
+        run: |
+          gradle -p android --project-cache-dir .gradle/mainnet -PwalletMode=mainnet -PmainnetVersionCode="$GITHUB_RUN_NUMBER" assembleDebug assembleRelease
+          "$ANDROID_HOME/build-tools/36.0.0/apksigner" verify android/build-mainnet/outputs/apk/debug/mtl-debug.apk
+          cd pwa
+          node android-smoke.mjs mainnet
+
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        with:
+          name: unsigned-mainnet
+          path: android/build-mainnet/outputs/apk/release/mtl-release-unsigned.apk
+          if-no-files-found: error
+          retention-days: 1
+
   repository:
     needs: apk
     runs-on: ubuntu-24.04
@@ -71,6 +85,10 @@ jobs:
         with:
           name: unsigned-testnet
           path: unsigned
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4
+        with:
+          name: unsigned-mainnet
+          path: public-apk
       - uses: actions/setup-java@b6effb05e454b25005698d916606bdc6ffcbf961 # v5
         with:
           distribution: temurin
@@ -93,14 +111,20 @@ jobs:
           APK_KEY_B64=$(base64 -w0 "$keys/apk.p12")
           REPO_KEY_B64=$(base64 -w0 "$keys/repository.p12")
           bash fdroid/package.sh unsigned/*.apk preview "$GITHUB_RUN_NUMBER"
-      - name: Sign Testnet release and catalog
+          bash fdroid/package.sh unsigned/*.apk preview-dual "$GITHUB_RUN_NUMBER" public-apk/*.apk
+      - name: Sign enabled releases and catalog
         if: github.ref == 'refs/heads/main' && github.event_name != 'pull_request' && vars.FDROID_ENABLED == 'true'
         env:
+          RELEASE_SIGNING: 'true'
+          INCLUDE_MAINNET: ${{ vars.FDROID_MAINNET_ENABLED }}
           APK_KEY_B64: ${{ secrets.FDROID_APK_KEY_B64 }}
           APK_PASSWORD: ${{ secrets.FDROID_APK_PASSWORD }}
           REPO_KEY_B64: ${{ secrets.FDROID_REPO_KEY_B64 }}
           REPO_PASSWORD: ${{ secrets.FDROID_REPO_PASSWORD }}
-        run: bash fdroid/package.sh unsigned/*.apk site "$GITHUB_RUN_NUMBER"
+        run: |
+          extras=()
+          if [[ "$INCLUDE_MAINNET" == true ]]; then extras=(public-apk/*.apk); fi
+          bash fdroid/package.sh unsigned/*.apk site "$GITHUB_RUN_NUMBER" "${extras[@]}"
       - uses: actions/upload-pages-artifact@56afc609e74202658d3ffba0e8f6dda462b719fa # v3
         if: github.ref == 'refs/heads/main' && github.event_name != 'pull_request' && vars.FDROID_ENABLED == 'true'
         with:

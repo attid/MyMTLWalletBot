@@ -1,0 +1,12 @@
+[
+  {
+    "relation": ["delegate_permission/common.get_login_creds"],
+    "target": {
+      "namespace": "android_app",
+      "package_name": "io.github.attid.mtl",
+      "sha256_cert_fingerprints": [
+        "F0:CC:5C:28:3F:80:14:89:C5:51:06:4E:CB:A3:25:C3:57:45:E4:59:0A:73:D1:3C:15:25:92:EE:5D:7C:8F:CA"
+      ]
+    }
+  }
+]

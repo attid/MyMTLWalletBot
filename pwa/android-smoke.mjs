@@ -3,12 +3,19 @@ import QRCode from "qrcode";
 import assert from "node:assert/strict";
 import { execFileSync } from "node:child_process";
 
-const apk = "../android/build/outputs/apk/debug/mtl-testnet-debug.apk";
+const mainnet = process.argv[2] === "mainnet";
+const apk =
+  "../android/" +
+  (mainnet
+    ? "build-mainnet/outputs/apk/debug/mtl-debug.apk"
+    : "build/outputs/apk/debug/mtl-testnet-debug.apk");
 const files = new Set(
   execFileSync("unzip", ["-Z1", apk], { encoding: "utf8" }).split("\n"),
 );
 assert(!files.has("assets/service-worker.js"));
-const origin = "https://appassets.androidplatform.net";
+const origin = mainnet
+  ? "https://app.eurmtl.me"
+  : "https://appassets.androidplatform.net";
 const browser = await chromium.launch({
   args: [
     "--use-fake-device-for-media-stream",
@@ -20,8 +27,48 @@ try {
   /** @type {string[]} */
   const errors = [];
   page.on("pageerror", (error) => errors.push(error.message));
+  const rid = "a".repeat(32);
+  const device = "b".repeat(32);
+  const challenge = "c".repeat(32);
   await page.route("**/*", (route) => {
     const url = new URL(route.request().url());
+    if (mainnet && url.href === origin + "/api/v1/capabilities")
+      return route.fulfill({
+        json: {
+          network: "mainnet",
+          origin,
+          rpId: url.hostname,
+          linking: true,
+          signing: true,
+          bot: "WalletTestBot",
+        },
+      });
+    if (mainnet && url.href.startsWith(origin + "/api/v1/link/")) {
+      assert.equal(route.request().method(), "POST");
+      assert.equal(route.request().headers()["x-mtl-client"], "mainnet");
+      const body = route.request().postDataJSON();
+      if (url.pathname === "/api/v1/link/start")
+        return route.fulfill({
+          json: { rid, code: "123456", fingerprint: "abcdef123456" },
+        });
+      assert.equal(body.rid, rid);
+      assert(body.proof);
+      if (url.pathname === "/api/v1/link/status")
+        return route.fulfill({
+          json: { state: "approved", device, challenge, count: 1 },
+        });
+      if (url.pathname === "/api/v1/link/finish") {
+        const client = JSON.parse(
+          Buffer.from(
+            body.credential.response.clientDataJSON,
+            "base64url",
+          ).toString(),
+        );
+        assert.equal(client.origin, origin);
+        assert.equal(client.challenge, challenge);
+        return route.fulfill({ json: { device, count: 1 } });
+      }
+    }
     const file =
       "assets" + (url.pathname === "/" ? "/index.html" : url.pathname);
     if (url.origin !== origin || !files.has(file)) {
@@ -95,7 +142,31 @@ try {
   }, link);
   await page.goto(origin);
   page.setDefaultTimeout(5000);
-  await page.getByText(/Только тестовые средства/).waitFor({ timeout: 5000 });
+  if (mainnet) {
+    await page.getByText("Импортировать кошельки из Telegram").click();
+    const cdp = await page.context().newCDPSession(page);
+    await cdp.send("WebAuthn.enable");
+    await cdp.send("WebAuthn.addVirtualAuthenticator", {
+      options: {
+        protocol: "ctap2",
+        transport: "internal",
+        hasUserVerification: true,
+        isUserVerified: true,
+        automaticPresenceSimulation: true,
+      },
+    });
+    await page.getByLabel("Название устройства").fill("Android");
+    await page.getByText("Получить код").click();
+    await expect(page.getByText("Открыть Telegram")).toHaveAttribute(
+      "href",
+      "https://t.me/WalletTestBot?start=pwa_" + rid,
+    );
+    await page.getByText("Завершить подключение").click();
+    await expect(page.getByText("Устройство зарегистрировано")).toBeVisible();
+    await page.getByText("Создать новый кошелёк").click();
+  } else {
+    await page.getByText(/Только тестовые средства/).waitFor({ timeout: 5000 });
+  }
   await page.getByText("Отклонить ссылку").waitFor();
   const password = page.getByLabel(/Локальный пароль/);
   await password.fill("local-testing-only");
@@ -158,6 +229,7 @@ try {
   await click("Скачать копию");
   await expect(page.getByText(/Файл сохранён/)).toBeVisible();
   const box = await page.evaluate(() => Reflect.get(window, "savedBox"));
+  assert.equal(JSON.parse(box)[0], mainnet ? "stellar-v1" : "testnet-v1");
   assert.equal(JSON.parse(box)[1], "backup");
   assert(!box.includes(recovery));
   await page.getByLabel("Файл копии").setInputFiles({

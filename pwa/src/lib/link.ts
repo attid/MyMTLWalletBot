@@ -25,7 +25,7 @@ export async function available() {
   if (!isTestnet && location.origin !== "https://app.eurmtl.me") return false;
   if (
     location.protocol !== "https:" ||
-    import.meta.env?.VITE_ANDROID === "1" ||
+    (isTestnet && import.meta.env?.VITE_ANDROID === "1") ||
     typeof PublicKeyCredential === "undefined"
   )
     return false;

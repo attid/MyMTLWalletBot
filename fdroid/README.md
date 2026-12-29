@@ -1,6 +1,6 @@
-# MTL Wallet Testnet repository
+# MTL Wallet repository
 
-The Android Testnet workflow builds a release APK without signing material.
+The Android Testnet workflow builds both release APKs without signing material.
 A separate job runs the packaging checks with disposable keys on every run.
 Only main can create the Pages artifact, and only with FDROID_ENABLED set
 to true. The deployment job checks that main still points to this revision.
@@ -51,7 +51,32 @@ breaks in-place upgrades. Changing the second requires adding the repository
 again. Debug builds use another certificate. Verify a backup before removing
 a debug installation because uninstalling deletes local wallet data.
 
-The catalog contains the latest Testnet APK only. The Android workflow run
+The catalog contains the latest APK for each enabled network. The Android workflow run
 number is its version code. Use a fresh run for each release and retain the
 workflow's run history. This is an independent repository, separate from
-the official F-Droid catalog. Use disposable keys and Testnet funds only.
+the official F-Droid catalog. Use disposable keys for testing.
+
+## Mainnet release checklist
+
+With FDROID_MAINNET_ENABLED unset or false the live catalog contains only
+Testnet. CI always tests both catalog layouts with disposable keys.
+The same workflow run number N determines both version codes.
+
+| Application | Package | Version |
+| --- | --- | --- |
+| MTL Wallet Testnet | io.github.attid.mtl.testnet | 0.1.N |
+| MTL Wallet | io.github.attid.mtl | 1.0.N |
+
+1. Complete [device verification](../android/README.md#mainnet-preview)
+   with a privately signed release candidate before enabling distribution.
+   Verify the hosted asset links, Telegram pairing and backup recovery.
+2. Check both packages can coexist and updating Testnet preserves its
+   local accounts. Verify the APK signing certificate against assetlinks.json
+   and the repository certificate against the original offline fingerprint.
+3. Only after release approval, set FDROID_MAINNET_ENABLED to true in
+   Actions and start a fresh Android Testnet workflow on main with
+   FDROID_ENABLED still true. Check the existing repository QR and both
+   package IDs in the signed index. Refresh an existing F-Droid client.
+4. To suspend all catalog changes set FDROID_ENABLED to false. Publishing
+   again with only FDROID_MAINNET_ENABLED disabled removes Mainnet from
+   the catalog. Installed copies remain on devices without updates.

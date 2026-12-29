@@ -4,7 +4,7 @@
     <uses-permission android:name="android.permission.CAMERA" />
     <uses-feature android:name="android.hardware.camera" android:required="false" />
     <uses-feature android:name="android.hardware.camera.autofocus" android:required="false" />
-    <application android:label="MTL Wallet Testnet" android:allowBackup="false"
+    <application android:icon="@drawable/wallet" android:label="${walletLabel}" android:allowBackup="false"
         android:usesCleartextTraffic="false" android:theme="@android:style/Theme.Material.Light.NoActionBar">
         <activity android:name=".MainActivity" android:launchMode="singleTask" android:exported="true">
             <intent-filter>

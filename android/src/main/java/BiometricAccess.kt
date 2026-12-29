@@ -58,7 +58,8 @@ internal class BiometricAccess(private val activity: Activity) {
         require(account.matches(Regex("G[A-Z2-7]{55}")))
         val id = request.getString("id")
         require(UUID.fromString(id).toString() == id)
-        val alias = "mtl.testnet.$account.$id"
+        val network = if (BuildConfig.TESTNET) "Testnet" else "Mainnet"
+        val alias = "mtl.${network.lowercase()}.$account.$id"
         if (op == "delete") {
             store.deleteEntry(alias)
             respond("ok")
@@ -90,7 +91,7 @@ internal class BiometricAccess(private val activity: Activity) {
             val mac = Mac.getInstance("HmacSHA256").apply { init(store.getKey(alias, null)) }
             val prompt = BiometricPrompt.Builder(activity)
                 .setTitle(if (enrolling) "Настроить быстрый вход" else "Открыть кошелёк")
-                .setSubtitle("Testnet · " + account.takeLast(8))
+                .setSubtitle("$network · " + account.takeLast(8))
                 .setAllowedAuthenticators(BIOMETRIC_STRONG)
                 .setNegativeButton("Отмена", activity.mainExecutor) { _, _ -> finish("") }
                 .build()

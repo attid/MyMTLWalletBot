@@ -17,11 +17,15 @@ import android.webkit.WebResourceRequest
 import android.webkit.WebResourceResponse
 import android.webkit.WebView
 import android.webkit.WebViewClient
+import androidx.webkit.WebSettingsCompat
+import androidx.webkit.WebViewFeature
 import java.io.IOException
 
 private const val CAMERA_CODE = 1
 private const val FILE_CODE = 2
-private const val HOME = "https://appassets.androidplatform.net/"
+private val HOME = if (BuildConfig.TESTNET) "https://appassets.androidplatform.net/" else "https://app.eurmtl.me/"
+private val HORIZON = if (BuildConfig.TESTNET) "horizon-testnet.stellar.org" else "horizon.stellar.org"
+private val telegram = Regex("https://t[.]me/[a-zA-Z0-9_]{2,29}[bB][oO][tT][?]start=(pwa|key)_[a-zA-Z0-9_-]{1,60}")
 
 class MainActivity : Activity() {
     private lateinit var wallet: WebView
@@ -127,6 +131,11 @@ class MainActivity : Activity() {
             settings.domStorageEnabled = true
             settings.allowFileAccess = false
             settings.allowContentAccess = false
+            if (!BuildConfig.TESTNET && WebViewFeature.isFeatureSupported(WebViewFeature.WEB_AUTHENTICATION)) {
+                WebSettingsCompat.setWebAuthenticationSupport(
+                    settings, WebSettingsCompat.WEB_AUTHENTICATION_SUPPORT_FOR_APP
+                )
+            }
             webChromeClient = chrome
             webViewClient = WalletClient {
                 loaded = true
@@ -168,13 +177,26 @@ private class WalletClient(private val ready: () -> Unit) : WebViewClient() {
         if (url == HOME) ready()
     }
 
-    override fun shouldOverrideUrlLoading(view: WebView, request: WebResourceRequest) =
-        request.url.toString() != HOME
+    override fun shouldOverrideUrlLoading(view: WebView, request: WebResourceRequest): Boolean {
+        val url = request.url.toString()
+        if (!BuildConfig.TESTNET && request.isForMainFrame && request.hasGesture() &&
+            view.url == HOME && telegram.matches(url)) {
+            try {
+                view.context.startActivity(Intent(Intent.ACTION_VIEW, request.url))
+            } catch (_: ActivityNotFoundException) {
+                // The pairing code remains visible for manual entry.
+            }
+        }
+        return url != HOME
+    }
 
     override fun shouldInterceptRequest(view: WebView, request: WebResourceRequest): WebResourceResponse? {
         val uri = request.url
         if (!request.isForMainFrame && uri.scheme == "https" &&
-            uri.authority == "horizon-testnet.stellar.org") return null
+            uri.authority == HORIZON) return null
+        if (!BuildConfig.TESTNET && !request.isForMainFrame &&
+            uri.toString().startsWith(HOME + "api/v1/") &&
+            (request.method == "GET" || request.method == "POST")) return null
 
         if (!uri.toString().startsWith(HOME) || request.method != "GET") return missing()
         val path = uri.path?.removePrefix("/")?.ifEmpty { "index.html" } ?: return missing()

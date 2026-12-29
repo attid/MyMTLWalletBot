@@ -1,0 +1,12 @@
+Categories:
+  - Money
+License: Unknown
+SourceCode: https://github.com/attid/MyMTLWalletBot
+Name: MTL Wallet
+Summary: Manage accounts and sign transactions on the public Stellar network
+Description: |
+  This wallet uses Stellar Mainnet. Transactions can move real funds.
+  Review balances, scan QR codes and sign transactions locally.
+  Telegram pairing requires the wallet service and a compatible device.
+  Save and verify an encrypted backup before removing the app.
+  For practice with test funds install MTL Wallet Testnet instead.

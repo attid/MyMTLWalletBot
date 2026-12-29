@@ -1,6 +1,6 @@
 repo_url: https://attid.github.io/MyMTLWalletBot/fdroid/repo
-repo_name: MTL Wallet Testnet
-repo_description: Unofficial Testnet builds. Use test funds only.
+repo_name: MTL Wallet
+repo_description: Stellar wallets. Mainnet uses real funds. Use Testnet for practice.
 repo_icon: icon.png
 archive_older: 0
 repo_keyalias: repository

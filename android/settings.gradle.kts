@@ -11,4 +11,4 @@ dependencyResolutionManagement {
         mavenCentral()
     }
 }
-rootProject.name = "mtl-testnet"
+rootProject.name = if (providers.gradleProperty("walletMode").orNull == "mainnet") "mtl" else "mtl-testnet"

@@ -8,7 +8,9 @@ export default (testnet) => ({
     appDir: process.env.VITE_ANDROID === "1" ? "wallet" : "_app",
     adapter: adapter({
       pages:
-        process.env.VITE_ANDROID === "1" ? "../android/build/site" : "build",
+        process.env.VITE_ANDROID === "1"
+          ? (process.env.ANDROID_SITE ?? "../android/build/site")
+          : "build",
     }),
     serviceWorker: { register: process.env.VITE_ANDROID !== "1" },
     csp: {

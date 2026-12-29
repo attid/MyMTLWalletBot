@@ -1,7 +1,7 @@
-# MTL Wallet Testnet for Android
+# MTL Wallet for Android
 
 Debug prototype for Android 11+ with an up-to-date system WebView.
-Use disposable Testnet keys only. This build uses debug signing.
+Use disposable keys without funds for both debug builds. Mainnet uses real Stellar.
 Camera access is optional and requested
 when scanning a QR code. Documents are selected with the system picker.
 
@@ -27,6 +27,40 @@ The shell serves bundled files over a local HTTPS origin and allows
 network requests to Testnet Horizon only. Web updates are disabled.
 Avoid concurrent Vite builds because they share intermediate files.
 
+## Mainnet preview
+
+Testnet remains the default and the only published F-Droid package.
+Build sequentially after installing the dependencies above. Keep the separate
+Gradle project cache so switching networks preserves both APKs.
+
+```sh
+gradle -p android --project-cache-dir .gradle/mainnet -PwalletMode=mainnet assembleDebug
+"$ANDROID_HOME/build-tools/36.0.0/apksigner" verify android/build-mainnet/outputs/apk/debug/mtl-debug.apk
+(cd pwa && node android-smoke.mjs mainnet)
+```
+
+Mainnet uses io.github.attid.mtl and version 1.0.N with N from
+`-PmainnetVersionCode=N`. Testnet keeps io.github.attid.mtl.testnet and
+`-PtestnetVersionCode=N`. The apps have separate data and Keystore entries.
+The Mainnet WebView serves APK assets at https://app.eurmtl.me/ and allows
+network requests to Stellar public Horizon and same-origin /api/v1/ only.
+Telegram pairing links open externally on a tap. The command can also be copied.
+
+The smoke test simulates Wallet API, Telegram approval and a WebAuthn
+authenticator in Chromium. Before release, verify on a physical device with
+a supported WebView and credential provider.
+
+1. Check the [Wallet API deployment](../docs/runbooks/wallet-mainnet.md).
+   GET /api/v1/capabilities must return Mainnet, linking enabled and the
+   expected production origin and RP ID.
+2. Verify https://app.eurmtl.me/.well-known/assetlinks.json serves JSON
+   directly. The association uses the existing F-Droid APK certificate.
+   Compare the signed Mainnet APK with the fingerprint using
+   `apksigner verify --print-certs`. Keep debug certificates out of the file.
+3. Use the release-signed app to request a code, confirm in Telegram,
+   register a passkey, restart and authenticate again. Check revocation
+   and cancellation. Verify local access when pairing is unavailable.
+
 ## Android device checks
 
 - In the signing screen, deny camera access and import a QR image instead.
@@ -36,7 +70,7 @@ Avoid concurrent Vite builds because they share intermediate files.
 - Open a web+stellar:pay or web+stellar:tx link with the app closed and
   again with a draft open. Dismiss the request to preserve the draft.
   To use the request, open the desired wallet and choose the link banner.
-  The transaction still requires review. Only Testnet Horizon is reachable,
+  The transaction still requires review. In the Testnet build only Testnet Horizon is reachable,
   so external SEP-7 callbacks and domain lookups remain unavailable.
 
 ## Biometric access
@@ -69,7 +103,7 @@ backup first. These artifacts are for testing and have no F-Droid release key.
 
 ## Backup export
 
-The local signing screen sends only the encrypted Testnet backup to the
+The local signing screen sends only the encrypted backup for the selected network to the
 system document picker. Check cancellation and write errors on Android.
 After saving, reopen the file in the verification screen and enter its
 separate password. Verify the backup before clearing app data.
